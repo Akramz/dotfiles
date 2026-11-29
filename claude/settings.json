@@ -142,5 +142,8 @@
   "editorMode": "vim",
   "switchModelsOnFlag": false,
   "agentPushNotifEnabled": true,
-  "skipAutoPermissionPrompt": true
+  "skipAutoPermissionPrompt": true,
+  "skillOverrides": {
+    "hf-cli": "off"
+  }
 }
