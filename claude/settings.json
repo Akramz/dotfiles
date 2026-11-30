@@ -19,6 +19,13 @@
     "defaultMode": "auto"
   },
   "model": "opus",
+  "skillOverrides": {
+    "hf-cli": "off",
+    "anthropic-skills:morning": "off",
+    "anthropic-skills:import-memory": "off",
+    "anthropic-skills:google-workspace": "off",
+    "anthropic-skills:skill-creator": "off"
+  },
   "hooks": {
     "SessionStart": [
       {
@@ -142,8 +149,5 @@
   "editorMode": "vim",
   "switchModelsOnFlag": false,
   "agentPushNotifEnabled": true,
-  "skipAutoPermissionPrompt": true,
-  "skillOverrides": {
-    "hf-cli": "off"
-  }
+  "skipAutoPermissionPrompt": true
 }
