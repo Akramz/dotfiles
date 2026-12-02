@@ -105,6 +105,7 @@ LINKS_ALL=(
   "config/cd4a/config.json|$HOME/.config/cd4a/config.json"
   "config/tp/tp_tui.py|$HOME/.config/tp/tp_tui.py"
   "config/tmux-resurrect/agents.sh|$HOME/.tmux/plugins/tmux-resurrect/save_command_strategies/agents.sh"
+  "config/tmux-resurrect/autostart.sh|$HOME/.tmux/autostart.sh"
 
   "claude/CLAUDE.md|$HOME/.claude/CLAUDE.md"
   "claude/os/$OS.md|$HOME/.claude/os.md"

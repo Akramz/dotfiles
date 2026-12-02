@@ -93,12 +93,17 @@ You don't need the whole setup.
 [tmux-resurrect](https://github.com/tmux-plugins/tmux-resurrect), and
 [tmux-continuum](https://github.com/tmux-plugins/tmux-continuum), copy
 [`agents.sh`](config/tmux-resurrect/agents.sh) into resurrect's
-`save_command_strategies/`, then add:
+`save_command_strategies/`, copy
+[`autostart.sh`](config/tmux-resurrect/autostart.sh) to `~/.tmux/`, then add (no
+`@plugin` line for continuum: it stops restoring whenever any other tmux server runs, so
+`autostart.sh` restores and calls its save script instead):
 
 ```tmux
 set -g @resurrect-save-command-strategy 'agents'
 set -g @resurrect-processes 'claude pi'
-set -g @continuum-restore 'on'
+set -g @continuum-save-interval '5'
+run '~/.tmux/plugins/tpm/tpm'
+run -b '~/.tmux/autostart.sh'
 ```
 
 **The ctrl+space terminal**: copy the quick-terminal block of
