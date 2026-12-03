@@ -60,8 +60,10 @@ Try the whole setup, take just the parts you need, or fork it and make it your o
   review each commit, sending high-risk findings back to the agent. It reads the
   same `claude-security-guidance.md` rule files as Claude Code.
   [`heads-up.ts`](pi/extensions/heads-up.ts) works like Claude Code's "You should
-  know": every 6 tool steps a side model flags the one thing you likely missed.
-  These notes show in the chat but never reach the agent. `/heads-up on|off|now`.
+  know": every 6 tool steps, and at the end of each reply that used tools, a
+  side model flags the one thing you likely missed. These notes show in the chat
+  but never reach the agent. It stays off in `pi -p` and subagents unless
+  `PI_HEADS_UP=1`. `/heads-up on|off|now`.
   Tests: `node pi/tests/e2e.mjs`.
 - **pi shares Claude's memory.** A rule tells pi where Claude Code keeps its
   per-project memory and how to add to it. ([`pi/memory.md`](pi/memory.md))

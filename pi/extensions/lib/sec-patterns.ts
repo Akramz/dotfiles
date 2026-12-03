@@ -27,7 +27,7 @@ export const RULES: Rule[] = [
 	{
 		name: "child_process_exec",
 		path: js,
-		re: /child_process\.exec|execSync\(|(?<![\w.])exec\(/,
+		re: /child_process\.exec\(|execSync\(|(?<![\w.])exec\(/,
 		reminder:
 			"child_process.exec() runs a shell string, so interpolated input can inject commands. Use execFile() or spawn() with an argument array.",
 	},
@@ -150,5 +150,5 @@ export const RULES: Rule[] = [
 ];
 
 export function matchRules(path: string, text: string): Rule[] {
-	return RULES.filter((r) => (!r.path || r.path(path)) && r.re.test(text));
+	return RULES.filter((r) => (r.path ?? code)(path) && r.re.test(text));
 }

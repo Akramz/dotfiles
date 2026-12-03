@@ -1,8 +1,6 @@
-// Port of Claude Code's security-guidance plugin: rule warnings on edits, and a model review of each
-// commit whose high-risk findings go back to the agent. Rules: ~/.claude/claude-security-guidance.md
-// and <repo>/.claude/claude-security-guidance.md(.local.md), shared with Claude Code.
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
+import { resolve } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { matchRules } from "./lib/sec-patterns.ts";
 import { ask, parseJson, pickModel } from "./lib/side-model.ts";
@@ -11,10 +9,12 @@ const MAX_DIFF = 100_000;
 const MAX_FILES = 60_000;
 const MAX_RULES = 8_000;
 const MAX_PER_HOUR = 20;
-const COMMIT = /\bgit\b(?:\s+-C\s+\S+)?[^|;&\n]*\bcommit\b/;
+const REVIEW_TIMEOUT = 180_000;
+const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+const COMMIT = /\bgit(?:\s+-[cC]\s+\S+)*\s+commit(?![\w-])/;
 
 type Finding = { file: string; line?: number; category: string; severity: string; code?: string; explanation: string; fix: string };
-type Review = { sha: string; done: boolean; findings: Finding[]; delivered: boolean };
+type Review = { sha: string; label: string; done: boolean; findings: Finding[]; delivered: boolean };
 
 const read = (p: string) => (existsSync(p) ? readFileSync(p, "utf8").trim() : "");
 
@@ -47,10 +47,22 @@ async function git(pi: ExtensionAPI, cwd: string, args: string[]) {
 	return r.code === 0 ? r.stdout : "";
 }
 
-async function review(pi: ExtensionAPI, ctx: any, sha: string): Promise<Finding[]> {
-	const top = (await git(pi, ctx.cwd, ["rev-parse", "--show-toplevel"])).trim() || ctx.cwd;
-	const diff = (await git(pi, top, ["show", "--format=commit %H%n%s%n", sha])).slice(0, MAX_DIFF);
-	const changed = (await git(pi, top, ["show", "--format=", "--name-only", "--diff-filter=AM", sha])).split("\n").filter(Boolean);
+function repoDir(command: string, cwd: string) {
+	const m = command.match(/\bgit\s+-C\s+("[^"]+"|'[^']+'|\S+)/) ?? command.match(/^\s*cd\s+("[^"]+"|'[^']+'|\S+)\s*&&/);
+	if (!m) return cwd;
+	return resolve(cwd, m[1].replace(/^["']|["']$/g, "").replace(/^~(?=\/|$)/, homedir()));
+}
+
+async function review(pi: ExtensionAPI, ctx: any, r: Review, dir: string, before: string, signal: AbortSignal): Promise<Finding[]> {
+	const top = (await git(pi, dir, ["rev-parse", "--show-toplevel"])).trim() || dir;
+	const sha = r.sha;
+	const commits = (await git(pi, top, ["rev-list", "--reverse", before ? `${before}..${sha}` : sha])).split("\n").filter(Boolean);
+	if (!commits.length) return [];
+	if (commits.length > 1) r.label = `commits ${commits[0].slice(0, 7)}..${sha.slice(0, 7)}`;
+	const base = (await git(pi, top, ["rev-parse", "--verify", "-q", `${commits[0]}^`])).trim() || EMPTY_TREE;
+	const log = await git(pi, top, ["show", "-s", "--format=commit %H%n%s%n", ...commits]);
+	const diff = (log + (await git(pi, top, ["diff", base, sha]))).slice(0, MAX_DIFF);
+	const changed = (await git(pi, top, ["diff", "--name-only", "--diff-filter=AM", base, sha])).split("\n").filter(Boolean);
 	let files = "";
 	for (const f of changed) {
 		const body = await git(pi, top, ["show", `${sha}:${f}`]);
@@ -75,7 +87,7 @@ async function review(pi: ExtensionAPI, ctx: any, sha: string): Promise<Finding[
 		.filter(Boolean)
 		.join("\n");
 	const model = pickModel(ctx, "PI_SECURITY_MODEL", "github-copilot/claude-opus-5.5");
-	const reply = parseJson(await ask(ctx, model, prompt));
+	const reply = parseJson(await ask(ctx, model, prompt, signal));
 	return (reply?.findings ?? []).filter((f: Finding) => ["critical", "high"].includes(String(f.severity).toLowerCase()));
 }
 
@@ -86,7 +98,7 @@ function report(r: Review) {
 			.filter(Boolean)
 			.join("\n");
 	});
-	return `Security review of commit ${r.sha.slice(0, 7)} found ${r.findings.length} issue(s). Fix them in a new commit, or tell the user why they are safe:\n\n${items.join("\n\n")}`;
+	return `Security review of ${r.label} found ${r.findings.length} issue(s). Fix them in a new commit, or tell the user why they are safe:\n\n${items.join("\n\n")}`;
 }
 
 export default function (pi: ExtensionAPI) {
@@ -95,6 +107,7 @@ export default function (pi: ExtensionAPI) {
 	const reviews: Review[] = [];
 	const running = new Set<Promise<void>>();
 	const started: number[] = [];
+	const pending = new Map<string, { dir: string; head: string }>();
 
 	const deliver = () => {
 		const ready = reviews.filter((r) => r.done && !r.delivered && r.findings.length);
@@ -102,11 +115,24 @@ export default function (pi: ExtensionAPI) {
 		return ready.map((r) => ({ type: "custom_message" as const, customType: "security-review", content: report(r), display: true }));
 	};
 
+	const status = (ctx: any, text?: string) => {
+		try {
+			if (ctx.hasUI) ctx.ui.setStatus("security", text);
+		} catch {}
+	};
+
+	pi.on("tool_call", async (event, ctx) => {
+		const command = String((event.input as any)?.command ?? "");
+		if (event.toolName !== "bash" || !COMMIT.test(command)) return;
+		const dir = repoDir(command, ctx.cwd);
+		pending.set(event.toolCallId, { dir, head: (await git(pi, dir, ["rev-parse", "-q", "--verify", "HEAD"])).trim() });
+	});
+
 	pi.on("tool_result", async (event, ctx) => {
 		const input = event.input as any;
-		if (event.isError) return;
 
 		if (event.toolName === "edit" || event.toolName === "write") {
+			if (event.isError) return;
 			const path = String(input?.path ?? "");
 			const text = event.toolName === "write" ? String(input?.content ?? "") : (input?.edits ?? []).map((e: any) => e.newText).join("\n");
 			const hits = matchRules(path, text).filter((r) => !warned.has(`${path}\0${r.name}`));
@@ -116,18 +142,21 @@ export default function (pi: ExtensionAPI) {
 			return { content: [...event.content, { type: "text", text: `\n\n${note}` }] };
 		}
 
-		if (event.toolName !== "bash" || !COMMIT.test(String(input?.command ?? ""))) return;
-		const sha = (await git(pi, ctx.cwd, ["rev-parse", "HEAD"])).trim();
-		if (!sha || reviews.some((r) => r.sha === sha)) return;
+		const before = pending.get(event.toolCallId);
+		if (!before) return;
+		pending.delete(event.toolCallId);
+		const sha = (await git(pi, before.dir, ["rev-parse", "-q", "--verify", "HEAD"])).trim();
+		if (!sha || sha === before.head || reviews.some((r) => r.sha === sha)) return;
 		const now = Date.now();
 		while (started.length && now - started[0] > 3_600_000) started.shift();
 		if (started.length >= MAX_PER_HOUR) return;
 		started.push(now);
 
-		const r: Review = { sha, done: false, findings: [], delivered: false };
+		const r: Review = { sha, label: `commit ${sha.slice(0, 7)}`, done: false, findings: [], delivered: false };
 		reviews.push(r);
-		if (ctx.hasUI) ctx.ui.setStatus("security", `security: reviewing ${sha.slice(0, 7)}…`);
-		const job = review(pi, ctx, sha)
+		status(ctx, `security: reviewing ${sha.slice(0, 7)}…`);
+		const signal = AbortSignal.any([AbortSignal.timeout(REVIEW_TIMEOUT), ...(ctx.signal ? [ctx.signal] : [])]);
+		const job = review(pi, ctx, r, before.dir, before.head, signal)
 			.then((f) => void (r.findings = f))
 			.catch((e) => {
 				if (process.env.PI_SECURITY_DEBUG) console.error(`security review failed: ${e.message}`);
@@ -135,7 +164,7 @@ export default function (pi: ExtensionAPI) {
 			.finally(() => {
 				r.done = true;
 				running.delete(job);
-				if (ctx.hasUI && !running.size) ctx.ui.setStatus("security", undefined);
+				if (!running.size) status(ctx, undefined);
 			});
 		running.add(job);
 	});

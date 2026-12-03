@@ -1,4 +1,3 @@
-// One-shot model calls for side checks that stay out of the session.
 import { uuidv7 } from "@earendil-works/pi-ai";
 
 export function pickModel(ctx: any, envVar: string, fallback: string) {

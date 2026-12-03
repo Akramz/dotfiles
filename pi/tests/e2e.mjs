@@ -1,8 +1,6 @@
 #!/usr/bin/env node
-// End-to-end tests for pi/extensions/security.ts and heads-up.ts: the real pi binary, real tools and
-// git, with the scripted model in fake-model.ts. Usage: node pi/tests/e2e.mjs (PI_BIN overrides pi).
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -37,7 +35,7 @@ function run(name, { script, extensions, env = {}, setup }) {
 		env: { ...process.env, HOME: home, PI_CODING_AGENT_DIR: join(home, ".pi/agent"), FAKE_SCRIPT: join(root, "script.json"), FAKE_LOG: log, PI_SECURITY_MODEL: "faux/m", PI_HEADS_UP_MODEL: "faux/m", ...env },
 	});
 	const sessionDir = join(root, "sessions");
-	const file = readdirSync(sessionDir, { recursive: true }).find((f) => String(f).endsWith(".jsonl"));
+	const file = existsSync(sessionDir) && readdirSync(sessionDir, { recursive: true }).find((f) => String(f).endsWith(".jsonl"));
 	const entries = file ? readFileSync(join(sessionDir, String(file)), "utf8").trim().split("\n").map((l) => JSON.parse(l)) : [];
 	const calls = readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l));
 	const t = { name, entries, calls, status: r.status, stderr: r.stderr, repo };
@@ -79,12 +77,14 @@ scenario(
 				write("ckpt2.py", "import torch\nm = torch.load(\n    path,\n    map_location='cpu',\n)\n"),
 				{ tool: "edit", args: { path: "ckpt2.py", edits: [{ oldText: "map_location='cpu',", newText: "map_location='cpu', weights_only=False," }] } },
 				write(".github/workflows/ci.yml", "on: issues\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n"),
+				write("run.ts", "import child_process from 'node:child_process';\nchild_process.execFile('git', ['log']);\n"),
+				write("SAFETY.md", "Don't use yaml.load(f) or requests.get(url, verify=False).\n"),
 				{ text: "done" },
 			],
 		},
 	},
 	(t) => {
-		const [pickle1, pickle2, md, torchSafe, torchBad, torchEdit, gha] = t.toolResults;
+		const [pickle1, pickle2, md, torchSafe, torchBad, torchEdit, gha, execFile, md2] = t.toolResults;
 		check(t, "pickle.loads warns", pickle1.includes("pickle_deserialization"));
 		check(t, "same rule on same file warns once", !pickle2.includes("Security ("));
 		check(t, "docs are skipped", !md.includes("Security ("));
@@ -92,6 +92,8 @@ scenario(
 		check(t, "multi-line torch.load without weights_only warns", torchBad.includes("torch_unsafe_load"));
 		check(t, "edit already warned for that file stays quiet", !torchEdit.includes("Security ("));
 		check(t, "workflow edit warns", gha.includes("github_actions_workflow"));
+		check(t, "execFile does not warn", !execFile.includes("Security ("));
+		check(t, "docs skip rules without a path filter", !md2.includes("Security ("));
 		check(t, "no model review without a commit", !t.calls.some((c) => c.who === "security"));
 	},
 );
@@ -150,10 +152,63 @@ scenario(
 );
 
 scenario(
+	"security: reviews the repo the commit landed in",
+	{
+		extensions: ["security.ts"],
+		setup: ({ root, repo, git, home }) => {
+			writeFileSync(join(repo, "main.py"), "print('main')\n");
+			git("add", "-A");
+			git("commit", "-qm", "init");
+			const lib = join(root, "lib");
+			mkdirSync(lib);
+			execFileSync("git", ["init", "-q"], { cwd: lib, env: { ...process.env, HOME: home } });
+			writeFileSync(join(lib, "util.py"), "import os\nos.system(input())\n");
+		},
+		script: {
+			agent: [bash("git -C ../lib add -A && git -C ../lib commit -qm lib"), { text: "Done." }],
+			security: ['{"findings": []}'],
+		},
+	},
+	(t) => {
+		const reviews = t.calls.filter((c) => c.who === "security");
+		check(t, "one review ran", reviews.length === 1);
+		check(t, "it reviewed the lib commit, not the app's HEAD", reviews[0]?.text.includes("util.py") && !reviews[0]?.text.includes("main.py"));
+	},
+);
+
+scenario(
+	"security: every commit in a command is reviewed, even when a later step fails",
+	{
+		extensions: ["security.ts"],
+		setup: ({ repo, git }) => {
+			writeFileSync(join(repo, "main.py"), "print('main')\n");
+			git("add", "-A");
+			git("commit", "-qm", "init");
+		},
+		script: {
+			agent: [
+				bash("git config commit.gpgsign false && git log --grep commit"),
+				write("a.py", "A = 1\n"),
+				write("b.py", "B = 2\n"),
+				bash("git add a.py && git commit -qm a && git add b.py && git commit -qm b && false"),
+				{ text: "Done." },
+			],
+			security: ['{"findings": []}'],
+		},
+	},
+	(t) => {
+		const reviews = t.calls.filter((c) => c.who === "security");
+		check(t, "git commands that don't commit add no review", reviews.length === 1);
+		const p = reviews[0]?.text ?? "";
+		check(t, "the review covers both commits", p.includes("a.py") && p.includes("b.py") && !p.includes("main.py"));
+	},
+);
+
+scenario(
 	"heads-up: a note shows in the transcript but never reaches the agent",
 	{
 		extensions: ["heads-up.ts"],
-		env: { PI_HEADS_UP_EVERY: "2" },
+		env: { PI_HEADS_UP_EVERY: "2", PI_HEADS_UP: "1" },
 		script: {
 			agent: [bash("echo one"), bash("echo two"), bash("echo three"), { text: "All tests pass." }],
 			headsUp: [
@@ -174,10 +229,10 @@ scenario(
 );
 
 scenario(
-	"heads-up: PI_HEADS_UP=0 turns it off",
+	"heads-up: off in print mode and subagents unless PI_HEADS_UP=1",
 	{
 		extensions: ["heads-up.ts"],
-		env: { PI_HEADS_UP_EVERY: "1", PI_HEADS_UP: "0" },
+		env: { PI_HEADS_UP_EVERY: "1", PI_HEADS_UP: "" },
 		script: { agent: [bash("echo a"), { text: "ok" }], headsUp: ["not json"] },
 	},
 	(t) => check(t, "no checks ran", !t.calls.some((c) => c.who === "headsUp")),
@@ -187,7 +242,7 @@ scenario(
 	"heads-up: a reply that isn't JSON adds no note",
 	{
 		extensions: ["heads-up.ts"],
-		env: { PI_HEADS_UP_EVERY: "1" },
+		env: { PI_HEADS_UP_EVERY: "1", PI_HEADS_UP: "1" },
 		script: { agent: [bash("echo a"), { text: "ok" }], headsUp: ["sure, here's a thought"] },
 	},
 	(t) => {

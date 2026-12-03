@@ -1,5 +1,3 @@
-// Like Claude Code's "You should know": every few tool steps a side model reads the session and flags
-// the one thing the user likely missed. Notes show in the transcript and never reach the agent.
 import { convertToLlm, type ExtensionAPI, serializeConversation } from "@earendil-works/pi-coding-agent";
 import { Box, Text } from "@earendil-works/pi-tui";
 import { ask, parseJson, pickModel } from "./lib/side-model.ts";
@@ -7,6 +5,7 @@ import { ask, parseJson, pickModel } from "./lib/side-model.ts";
 const EVERY = Number(process.env.PI_HEADS_UP_EVERY || 6);
 const MAX_CHECKS = 30;
 const MAX_CHARS = 60_000;
+const TIMEOUT = 60_000;
 const LABEL = { heads_up: "Heads up", you_should_know: "You should know" } as const;
 
 type Note = { kind: keyof typeof LABEL; text: string };
@@ -34,7 +33,7 @@ export default function (pi: ExtensionAPI) {
 	let running: Promise<void> | undefined;
 
 	const notes = (ctx: any): Note[] =>
-		ctx.sessionManager.getEntries().flatMap((e: any) => (e.type === "custom" && e.customType === "heads-up" ? [e.data] : []));
+		ctx.sessionManager.getBranch().flatMap((e: any) => (e.type === "custom" && e.customType === "heads-up" ? [e.data] : []));
 
 	const check = (ctx: any) => {
 		if (running || checks >= MAX_CHECKS) return running;
@@ -53,7 +52,7 @@ export default function (pi: ExtensionAPI) {
 				.filter(Boolean)
 				.join("\n");
 			const model = pickModel(ctx, "PI_HEADS_UP_MODEL", "github-copilot/claude-sonnet-5.5");
-			const note = parseJson(await ask(ctx, model, prompt))?.note;
+			const note = parseJson(await ask(ctx, model, prompt, AbortSignal.timeout(TIMEOUT)))?.note;
 			if (!note?.text || !(note.kind in LABEL)) return;
 			pi.appendEntry("heads-up", { kind: note.kind, text: String(note.text).trim() });
 		})()
@@ -71,16 +70,22 @@ export default function (pi: ExtensionAPI) {
 		return box;
 	});
 
+	const active = (ctx: any) => enabled && (ctx.hasUI || process.env.PI_HEADS_UP === "1");
+
 	pi.on("turn_end", async (event, ctx) => {
-		if (!enabled) return;
+		if (!active(ctx)) return;
 		steps += event.toolResults.length;
 		if (steps >= EVERY) void check(ctx);
 	});
 
 	pi.on("agent_before_settle", async (_event, ctx) => {
-		if (!enabled) return;
-		await running;
-		if (steps > 0) await check(ctx);
+		if (!active(ctx)) return;
+		const settle = async () => {
+			await running;
+			if (steps > 0) await check(ctx);
+		};
+		if (ctx.hasUI) void settle();
+		else await settle();
 	});
 
 	pi.registerCommand("heads-up", {

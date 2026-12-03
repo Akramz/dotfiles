@@ -1,5 +1,3 @@
-// Test-only model "faux/m". The main agent follows SCRIPT; side checks get canned replies.
-// Every request is appended to $FAKE_LOG as one JSON line.
 import { appendFileSync, readFileSync } from "node:fs";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
