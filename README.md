@@ -20,18 +20,20 @@ Try the whole setup, take just the parts you need, or fork it and make it your o
   doing, using [Ghostty's quick terminal](config/ghostty/config).
   opt+shift+1..9 splits it into that many even panes, dropping idle shells
   first. ([`ghostty_panes.py`](home/bin/ghostty_panes.py))
-- **`tp` is a queue of your agents.** The sessions that need you come first, oldest
-  first: *waiting* on a question (red ▲), *ready*, done and not yet opened (green ✓),
-  *new* and still empty (blue ○), then *running* (yellow ◐); the ones you already
-  opened fold into one *parked* row, and Ctrl-X sweeps those older than 3 days. The
-  header counts each state and keeps score: today's replies and their median wait,
-  against yesterday. Shift+Ctrl+Down, from any session, jumps to the next one that
-  needs you. A Claude Code hook and a pi event ([`tp_state.sh`](claude/hooks/tp_state.sh))
-  record each session's state. Tab shows the project tree. Type to filter, Enter to jump in. Enter on a project lets you tick several
-  sessions and opens them across the Ghostty splits, adding splits as needed.
-  Sessions on your ssh hosts show up too: each VM is a folded `@host` row
-  in the tree, found in the background so a slow or stopped
-  VM never holds up the list; Enter opens a VM session without an ssh step first. ([`tp_tui.py`](config/tp/tp_tui.py))
+- **`tp` is a queue of your agent chats.** Three lanes you fold with ←: *running*
+  (yellow ◐), *your move* (red ▲ for a question, green ✓ for a stopped agent), and
+  *empty* (blue ○ for a new or cleared chat, plus plain shells), folded at start. A chat
+  stays in the queue until you clear or close it; tp reads that from the chat itself
+  (Claude's and pi's per-process session files), so every session counts, old or new.
+  Ctrl-X sweeps empty sessions older than 3 days. The header counts each state and
+  keeps score: today's replies and their median wait, against yesterday.
+  Shift+Ctrl+Down, from any session, jumps to the next waiting or ready one. Tab shows
+  the project tree. Type to filter, Enter to jump in. Enter on a project lets you tick
+  several sessions and opens them across the Ghostty splits, adding splits as needed.
+  Sessions on your ssh hosts show up too, scanned in the background by the same code
+  (tp sends itself over ssh), so a slow or stopped VM never holds up the list; Enter
+  opens a VM session without an ssh step first.
+  ([`tp_tui.py`](config/tp/tp_tui.py))
 - **Agents survive a reboot.** Restart the Mac and every Claude and pi
   pane comes back in the same conversation, not a blank one.
   ([`agents.sh`](config/tmux-resurrect/agents.sh))

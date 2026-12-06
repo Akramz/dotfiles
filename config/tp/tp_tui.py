@@ -1,17 +1,16 @@
 #!/usr/bin/env python3
 """tp — tmux session queue and project-grouped picker (curses TUI).
 
-tp opens on a queue: the sessions that need you come first, the oldest first.
-  ▲ waiting   the agent asks you a question (red)
-  ✓ ready     the agent stopped and you have not opened it since (green)
-  ○ new       the agent started and got no prompt yet (blue)
-  ◐ running   the agent works (yellow)
-  · parked    the agent stopped and you opened it (folded into one row)
-claude/hooks/tp_state.sh (a Claude Code hook, and a pi event via
-pi/extensions/claude-hooks.ts) writes each session's state and its time to
-~/.cache/tp/state/<session>; the screen still decides waiting and running.
-The header counts the states and keeps score from ~/.cache/tp/log: today's
-replies to stopped sessions and their median wait, against yesterday.
+tp opens on a queue of the agent chats, in three lanes you fold with Left:
+  RUNNING     ◐ the agent works (yellow)
+  YOUR MOVE   ▲ the agent asks you a question (red), ✓ it stopped (green)
+  EMPTY       ○ a new or cleared chat (blue), · no agent (folded at start)
+Newest first in each lane. The screen tells running and waiting apart; the chat
+itself tells empty from not: the chat a claude process has open is named in
+~/.claude/sessions/<pid>.json, a pi one's in ~/.pi/agent/pids/<pid>, and a chat
+is empty when its open branch (what resume shows) has no agent
+reply. The header counts the states and keeps score from those chats: today's
+replies to stopped agents and their median wait, against yesterday.
 
 Tab switches to the project tree: sessions grouped by the directory they were
 launched from (tmux ``#{session_path}``), under their host: ``@local`` first
@@ -19,20 +18,21 @@ launched from (tmux ``#{session_path}``), under their host: ``@local`` first
 folded). Enter on a remote session opens it in a local NAME@HOST window.
 
 Arguments pre-fill the filter (`tp_tui.py general`). Without the UI:
+  --scan           print the local sessions and their states as JSON (how hosts are scanned)
   --queue          print "state<TAB>session" per local session, in queue order
-  --next [CUR]     print the first local session that needs you, other than CUR
+  --next [CUR]     print the first local waiting or ready session, other than CUR
 
 Interaction (always-on type-to-filter):
   type          filter projects and sessions by name
   Backspace     edit the filter query
   Up/Down       move the cursor (also Ctrl-P/Ctrl-N)
-  Right         expand the project under the cursor
-  Left          collapse it (on a session, jump to & collapse its project)
+  Right         expand the lane, host or project under the cursor
+  Left          collapse it (on a session, jump to & collapse its lane or project)
   Enter         project -> pick sessions to open across Ghostty splits
                 session -> attach to it
   Ctrl-A        name a new pi session in the project & enter it
   Ctrl-D        delete (project = all its sessions; session = just it), confirmed
-  Ctrl-X        sweep parked sessions older than 3 days (of those shown, detached,
+  Ctrl-X        sweep empty sessions older than 3 days (of those shown, detached,
                 running an agent or a bare shell), confirmed
   Ctrl-R        rescan the ssh hosts now (offline ones otherwise wait a minute)
   Tab           switch between the queue and the project tree
@@ -46,6 +46,8 @@ Deletes are performed here (with confirmation); the picker stays open.
 """
 
 import curses
+import glob
+import json
 import locale
 import os
 import re
@@ -56,15 +58,16 @@ import sys
 import threading
 import time
 from collections import Counter
-from typing import NamedTuple
+from datetime import datetime
 
 SEP = "\t"
-FIELDS = SEP.join(
-    ["#{session_name}", "#{session_path}", "#{session_created}", "#{session_attached}",
-     "#{session_last_attached}", "#{pane_current_command}"]
-)
+FIELDS = SEP.join(["#{session_name}", "#{session_path}", "#{session_created}",
+                   "#{session_attached}", "#{pane_current_command}", "#{pane_pid}"])
 
-TMUX = shutil.which("tmux") or "/opt/homebrew/bin/tmux"
+# Brew's tmux first: a non-interactive shell on Linux lacks it, and an older
+# system tmux there would talk to a different server.
+BREW = ["/home/linuxbrew/.linuxbrew/bin", "/opt/homebrew/bin"]
+TMUX = shutil.which("tmux", path=os.pathsep.join([*BREW, os.environ.get("PATH", "")])) or "tmux"
 
 # --- live status ---------------------------------------------------------- #
 # How a Claude (--permission-mode auto) pane reads, per state. Tune these against
@@ -78,35 +81,25 @@ WORKING_RE = re.compile(r"esc to interrupt|^ *[\u2800-\u28ff] Working", re.I | r
 WAITING_RE = re.compile(r"❯[ \t]*\d+\.|Do you want to proceed\?|Enter to confirm · Esc to cancel", re.I)
 POLL_INTERVAL = 1.0         # seconds between live status refreshes
 
-STATE_DIR = os.path.expanduser("~/.cache/tp/state")
-LOG = os.path.expanduser("~/.cache/tp/log")
-LANES = ("waiting", "ready", "new", "running", "parked")
-ACTION = ("waiting", "ready", "new")
-LANE_OF = {"waiting": "YOUR MOVE", "ready": "YOUR MOVE", "new": "NEW",
-           "running": "RUNNING", "parked": "PARKED"}
-GLYPH = {"waiting": "▲", "ready": "✓", "new": "○", "running": "◐", "parked": "·"}
+LANES = ("running", "waiting", "ready", "new", "idle")
+LANE_OF = {"running": "RUNNING", "waiting": "YOUR MOVE", "ready": "YOUR MOVE",
+           "new": "EMPTY", "idle": "EMPTY"}
+LANE_TITLES = tuple(dict.fromkeys(LANE_OF[s] for s in LANES))
+GLYPH = {"waiting": "▲", "ready": "✓", "running": "◐", "new": "○", "idle": "·"}
 SWEEP_AFTER = 3 * 86400
-SWEEPABLE = re.compile(r"-?(zsh|bash|sh|fish|claude|pi|node|\d+\.\d+\.\d+)")
-SKIP = ("lane", "clear")
-GROUPS = ("host", "parked")
+SHELL = re.compile(r"-?(zsh|bash|sh|fish)")
+GROUPS = ("host", "lane")
 PANE_SEP = "\x1f"
+REPLY_CAP = 12 * 3600
+TAIL = 1 << 16
 
 # --- remote hosts ---------------------------------------------------------- #
 SSH = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10"]
 REMOTE_POLL = 5.0           # seconds between scans of a host that answered
 RETRY_POLL = 3.0
 OFFLINE_POLL = 60.0         # ...and of one that did not
-# Brew's tmux first: a non-interactive shell on Linux lacks it, and an older
-# system tmux there would talk to a different server.
-REMOTE_PATH = "PATH=/home/linuxbrew/.linuxbrew/bin:/opt/homebrew/bin:$PATH"
-# One line per session (S), then its active pane (P), as classify() reads it.
-REMOTE_SCAN = REMOTE_PATH + "\nsessions() { tmux list-sessions -F '" + FIELDS + "' 2>/dev/null; }" + """
-{ sessions || { pkill -USR1 -u "$(id -u)" -x 'tmux: server' && sleep 0.2 && sessions; }; } |
-while IFS= read -r s; do
-  printf 'S\t%s\n' "$s"
-  sed 's/^/T\t/' ~/.cache/tp/state/"${s%%\t*}" 2>/dev/null
-  tmux capture-pane -p -t "=${s%%\t*}:" | sed 's/^/P\t/'
-done"""
+REMOTE_PATH = "PATH=" + ":".join(BREW) + ":$PATH"
+REMOTE_SCAN = "exec python3 - --scan"   # with this file on stdin
 
 
 # --------------------------------------------------------------------------- #
@@ -137,84 +130,222 @@ def classify(text):
     return "done"
 
 
-class State(NamedTuple):
-    state: str
-    at: float
+MISSES = {}
 
 
-def parse_saved(text):
-    parts = text.split()
-    return (parts[0], int(parts[1])) if len(parts) == 2 and parts[1].isdigit() else None
+def agent_chat(pids):
+    home = os.path.expanduser("~")
+    for pid in pids:
+        try:
+            with open(f"{home}/.claude/sessions/{pid}.json") as f:
+                d = json.load(f)
+            sid = d["sessionId"]
+            path = f"{home}/.claude/projects/{re.sub(r'[^A-Za-z0-9]', '-', d.get('cwd', ''))}/{sid}.jsonl"
+            if not os.path.exists(path) and time.time() - MISSES.get(sid, 0) > 60:
+                MISSES[sid] = time.time()   # a new chat has no file until its first prompt
+                path = next(iter(glob.glob(f"{home}/.claude/projects/*/{sid}.jsonl")), path)
+            return "claude", path
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+        try:
+            with open(f"{home}/.pi/agent/pids/{pid}") as f:
+                return "pi", f.read().strip()
+        except OSError:
+            pass
+    return None, None
 
 
-def read_saved(name):
+def backwards(path):
     try:
-        with open(os.path.join(STATE_DIR, name)) as f:
-            return parse_saved(f.read())
+        f = open(path, "rb")
     except OSError:
+        return
+    with f:
+        end, rest = f.seek(0, 2), b""
+        while end > 0:
+            start = max(0, end - TAIL)
+            f.seek(start)
+            lines = (f.read(end - start) + rest).split(b"\n")
+            rest = lines.pop(0) if start else b""
+            for line in reversed(lines):
+                if line.strip():
+                    yield line
+            end = start
+
+
+def turn(kind, e):
+    m = e.get("message") if isinstance(e.get("message"), dict) else {}
+    if kind == "pi":
+        return {"assistant": "reply", "user": "prompt"}.get(m.get("role")) if e.get("type") == "message" else None
+    if e.get("type") == "assistant":
+        return "reply" if m.get("model") != "<synthetic>" else None
+    if e.get("type") != "user" or e.get("isMeta"):
+        return None
+    c = m.get("content")
+    items = c if isinstance(c, list) else [{"type": "text", "text": c}]
+    if any(isinstance(x, dict) and x.get("type") == "tool_result" for x in items):
+        return None
+    texts = [x.get("text") or "" for x in items if isinstance(x, dict) and x.get("type") == "text"]
+    return "prompt" if any(t and not t.startswith(("<", "[Request interrupted")) for t in texts) else None
+
+
+def parent(kind, e):
+    if kind == "pi":
+        return e.get("parentId")
+    return e.get("parentUuid") or (e.get("logicalParentUuid") if e.get("subtype") == "compact_boundary" else None)
+
+
+def epoch(ts):
+    try:
+        return datetime.fromisoformat(ts.replace("Z", "+00:00")).timestamp()
+    except (AttributeError, ValueError):
         return None
 
 
-def state_of(screen, saved, sess):
-    state, at = saved or ("parked", 0)
-    if screen in ("running", "waiting"):
-        return screen, at if screen == state else None
-    if state == "running":
-        state = "ready"
-    if state == "ready" and sess.last_attached >= at:
-        state = "parked"
-    if state == "parked":
-        return state, max(at, sess.created, sess.last_attached)
-    return state, at
+def read_chat(kind, path, since):
+    ident = "id" if kind == "pi" else "uuid"
+    want, last, reply, prompt = None, None, None, None
+    turns = []
+    for line in backwards(path):
+        if want is not None and want.encode() not in line:
+            continue
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        if not e.get(ident) or e.get("isSidechain") or want is not None and e[ident] != want:
+            continue
+        want = parent(kind, e)
+        t = epoch(e.get("timestamp"))
+        if t is None:
+            if want is None:
+                break
+            continue
+        last = last or t
+        what = turn(kind, e)
+        if what:
+            turns.append((t, what))
+            reply = reply or (t if what == "reply" else None)
+            prompt = prompt or (t if what == "prompt" else None)
+        if want is None or reply and t < since:
+            break
+    waits, stop = [], None
+    for t, what in reversed(turns):
+        if what == "reply":
+            stop = t
+        elif stop is not None:
+            if t >= since and t - stop < REPLY_CAP:
+                waits.append([t, t - stop])
+            stop = None
+    return {"last": last, "reply": reply, "prompt": prompt, "waits": waits}
 
 
-def compute_states(sessions, raw, prev, now):
-    out = {}
-    for s in sessions:
-        screen, saved = raw.get(s.key, ("done", None))
-        state, at = state_of(screen, saved, s)
-        if at is None:
-            old = prev.get(s.key)
-            at = old.at if old and old.state == state else now
-        out[s.key] = State(state, at)
+CHATS = {}   # path -> [stat key, read_chat result], kept in CHATS_FILE across runs
+CHATS_FILE = os.path.expanduser("~/.cache/tp/chats.json")
+
+
+def chat(kind, path, since, fresh):
+    old = CHATS.get(path)
+    if not fresh:
+        return old and old[1]
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    key = [st.st_size, st.st_mtime_ns, since]
+    if not old or old[0] != key:
+        CHATS[path] = old = [key, read_chat(kind, path, since)]
+    return old[1]
+
+
+def load_chats():
+    try:
+        with open(CHATS_FILE) as f:
+            CHATS.update(json.load(f))
+    except (OSError, ValueError):
+        pass
+
+
+def save_chats(paths):
+    kept = {p: CHATS[p] for p in paths if p in CHATS}
+    try:
+        os.makedirs(os.path.dirname(CHATS_FILE), exist_ok=True)
+        tmp = f"{CHATS_FILE}.{os.getpid()}"
+        with open(tmp, "w") as f:
+            json.dump(kept, f)
+        os.replace(tmp, CHATS_FILE)
+    except OSError:
+        pass
+
+
+def state_of(screen, kind, info, created):
+    info = info or {}
+    if screen == "running":
+        return "running", info.get("prompt") or created
+    if screen == "waiting":
+        return "waiting", info.get("last") or created
+    if not kind:
+        return "idle", created
+    if not info.get("reply"):
+        return "new", created
+    return "ready", info["reply"]
+
+
+def midnight(now):
+    return time.mktime(time.localtime(now)[:3] + (0, 0, 0, 0, 0, -1))
+
+
+def scan():
+    if not CHATS:
+        load_chats()
+    before = {p: v[0] for p, v in CHATS.items()}
+    rc, out = tmux("list-sessions", "-F", FIELDS)
+    if rc != 0:   # a deleted socket: tmux recreates it on USR1
+        subprocess.run(["pkill", "-USR1", "-u", str(os.getuid()), "-x", "tmux: server"],
+                       capture_output=True)
+        time.sleep(0.2)
+        rc, out = tmux("list-sessions", "-F", FIELDS)
+    rows = [line.split(SEP) for line in out.splitlines() if line.count(SEP) == 5] if rc == 0 else []
+    args = []
+    for row in rows:
+        args += ["capture-pane", "-p", "-t", f"={row[0]}:", ";", "display-message", "-p", PANE_SEP, ";"]
+    panes = tmux(*args[:-1])[1].split(PANE_SEP + "\n") if rows else []
+    children = {}
+    ps = subprocess.run(["ps", "-A", "-o", "pid=,ppid="], capture_output=True, text=True).stdout
+    for line in ps.splitlines():
+        pid, _, ppid = line.strip().partition(" ")
+        children.setdefault(ppid.strip(), []).append(pid)
+    since = midnight(time.time()) - 86400
+    out, files = [], []
+    for (name, path, created, attached, command, pane_pid), pane in zip(rows, panes):
+        screen = classify(pane)
+        kind, file = agent_chat([pane_pid, *children.get(pane_pid, [])])
+        files.append(file)
+        info = chat(kind, file, since, screen != "running") if kind else None
+        created = int(created) if created.isdigit() else 0
+        state, at = state_of(screen, kind, info, created)
+        out.append({"name": name, "path": path, "created": created, "attached": attached not in ("", "0"),
+                    "command": command, "state": state, "at": at, "waits": (info or {}).get("waits", [])})
+    if {p: CHATS[p][0] for p in files if p in CHATS} != {p: before.get(p) for p in files if p in CHATS}:
+        save_chats(files)
     return out
 
 
-def local_raw():
-    rc, out = tmux("list-sessions", "-F", FIELDS)
-    names = [line.split(SEP)[0] for line in out.splitlines()] if rc == 0 else []
-    args = []
-    for n in names:
-        args += ["capture-pane", "-p", "-t", f"={n}:", ";", "display-message", "-p", PANE_SEP, ";"]
-    panes = tmux(*args[:-1])[1].split(PANE_SEP + "\n") if names else []
-    return out, {n: (classify(pane), read_saved(n)) for n, pane in zip(names, panes)}
+def queue(sessions):
+    return sorted(sessions, key=lambda s: (LANE_TITLES.index(LANE_OF[s.state]), -s.at))
 
 
 def local_queue():
-    out, raw = local_raw()
-    sessions = [s for p in load_projects(listing=out) for s in p.sessions]
-    states = compute_states(sessions, raw, {}, time.time())
-    return queue(sessions, states), states
+    return queue([s for p in load_projects() for s in p.sessions])
 
 
-def queue(sessions, states):
-    def key(s):
-        st = states[s.key]
-        return LANES.index(st.state), -st.at if st.state == "parked" else st.at
-    return sorted(sessions, key=key)
-
-
-def scores(now):
-    midnight = time.mktime(time.localtime(now)[:3] + (0, 0, 0, 0, 0, -1))
+def scores(sessions, now):
+    today = midnight(now)
     days = ([], [])
-    try:
-        with open(LOG) as f:
-            for line in f:
-                parts = line.split(SEP)
-                if len(parts) == 3 and int(parts[0]) >= midnight - 86400:
-                    days[int(parts[0]) < midnight].append(int(parts[2]))
-    except (OSError, ValueError):
-        pass
+    for s in sessions:
+        for t, wait in s.waits:
+            if t >= today - 86400:
+                days[t < today].append(wait)
     return tuple((len(w), sorted(w)[len(w) // 2] if w else None) for w in days)
 
 
@@ -247,18 +378,13 @@ def current_session():
 
 
 class Session:
-    __slots__ = ("name", "path", "created", "attached", "is_current", "host", "linked",
-                 "last_attached", "command")
+    __slots__ = ("name", "path", "created", "attached", "command", "state", "at", "waits",
+                 "is_current", "host", "linked")
 
-    def __init__(self, name, path, created, attached, is_current, host=None, last_attached=0,
-                 command=""):
-        self.name = name
-        self.path = path
-        self.created = created
-        self.attached = attached
-        self.last_attached = last_attached
-        self.command = command
-        self.is_current = is_current
+    def __init__(self, d, cur=None, host=None):
+        for k in ("name", "path", "created", "attached", "command", "state", "at", "waits"):
+            setattr(self, k, d[k])
+        self.is_current = d["name"] == cur
         self.host = host          # None for a local session
         self.linked = False       # a remote session with a local NAME@HOST window
 
@@ -266,18 +392,6 @@ class Session:
     def key(self):
         """The tmux name here: its own, or that of a remote session's local window."""
         return f"{self.name}@{self.host}" if self.host else self.name
-
-
-def parse_session(line, cur=None, host=None):
-    """Session from one FIELDS line, or None if malformed."""
-    parts = line.split(SEP)
-    if len(parts) < 4:
-        return None
-    name, path, created, attached = parts[:4]
-    last = parts[4] if len(parts) > 4 else ""
-    return Session(name, path, int(created) if created.isdigit() else 0, attached not in ("", "0"),
-                   name == cur, host, int(last) if last.isdigit() else 0,
-                   parts[5] if len(parts) > 5 else "")
 
 
 class Project:
@@ -296,10 +410,9 @@ class Project:
         return self.display + (f" on {self.host}" if self.host else "")
 
 
-def load_projects(remote=(), listing=None):
-    """Read sessions and group them into sorted Project objects. Remote sessions
-    replace their local NAME@HOST windows."""
-    rc, out = (0, listing) if listing is not None else tmux("list-sessions", "-F", FIELDS)
+def load_projects(remote=(), local=None):
+    """Group the local scan and the remote sessions into sorted Projects. Remote
+    sessions replace their local NAME@HOST windows."""
     cur = current_session()
     twins = {s.key: s for s in remote}
     for s in remote:
@@ -312,16 +425,12 @@ def load_projects(remote=(), listing=None):
             proj = groups[(sess.host, sess.path)] = Project(sess.path, sess.host)
         proj.sessions.append(sess)
 
-    for line in out.splitlines() if rc == 0 else ():
-        sess = parse_session(line, cur)
-        if not sess:
-            continue
-        twin = twins.get(sess.name)
+    for d in scan() if local is None else local:
+        twin = twins.get(d["name"])
         if twin:
-            twin.linked, twin.is_current = True, sess.is_current
-            twin.last_attached = max(twin.last_attached, sess.last_attached)
+            twin.linked, twin.is_current = True, d["name"] == cur
         else:
-            add(sess)
+            add(Session(d, cur))
     for s in remote:
         add(s)
 
@@ -368,13 +477,14 @@ def ssh_hosts():
     return hosts
 
 
-def ssh_run(host, command):
+def ssh_run(host, command, stdin=None):
     """Run command on host; None when ssh itself fails or times out."""
     shared = subprocess.run(["ssh", "-O", "check", host], capture_output=True,
                             stdin=subprocess.DEVNULL).returncode == 0
+    feed = {"input": stdin} if stdin is not None else {"stdin": subprocess.DEVNULL}
     try:
         p = subprocess.run([*SSH, host, command], capture_output=True, text=True,
-                           stdin=subprocess.DEVNULL, timeout=8 if shared else 20)
+                           timeout=8 if shared else 20, **feed)
     except subprocess.TimeoutExpired:
         if shared:
             subprocess.run(["ssh", "-O", "stop", host], capture_output=True,
@@ -383,22 +493,6 @@ def ssh_run(host, command):
     except OSError:
         return None
     return None if p.returncode == 255 else p.stdout
-
-
-def parse_scan(host, out):
-    """(sessions, (screen class, saved state) by session key) from REMOTE_SCAN output."""
-    sessions, panes, saved = [], [], []
-    for line in out.splitlines():
-        kind, _, rest = line.partition(SEP)
-        if kind == "S" and (sess := parse_session(rest, host=host)):
-            sessions.append(sess)
-            panes.append([])
-            saved.append(None)
-        elif kind == "T" and saved:
-            saved[-1] = parse_saved(rest)
-        elif kind == "P" and panes:
-            panes[-1].append(rest)
-    return sessions, {s.key: (classify("\n".join(p)), t) for s, p, t in zip(sessions, panes, saved)}
 
 
 def open_remote(sess):
@@ -430,7 +524,7 @@ def next_session_name(base, existing):
 # TUI
 # --------------------------------------------------------------------------- #
 def init_attrs():
-    attrs = {"host": curses.A_BOLD, "parked": curses.A_DIM, "waiting": curses.A_BOLD,
+    attrs = {"host": curses.A_BOLD, "idle": curses.A_DIM, "waiting": curses.A_BOLD,
              "ready": curses.A_BOLD, "new": 0, "running": 0}
     try:
         curses.start_color()
@@ -462,28 +556,28 @@ def row_id(row):
 class UI:
     def __init__(self, stdscr):
         self.scr = stdscr
-        self.remote = {}            # host -> (sessions, raw) or None if offline
-        self.last = {}              # host -> last scan result, to skip unchanged scans
+        self.remote = {}            # host -> scanned session dicts, or None if offline
         self.hosts = None           # scanned host names, once read
         self.wake = {}              # host -> Event that cuts its scan_loop wait short
         self.lock = threading.Lock()
         self.fresh = False          # a scan finished since the last merge
-        self.raw_local = local_raw()[1]   # session name -> (screen class, saved state)
-        self.states = {}            # session key -> State
-        self.projects = load_projects()
-        self.update_states(self.raw_local)
+        self.local = scan()         # local session dicts
+        self.projects = load_projects(local=self.local)
+        self.score = scores([s for p in self.projects for s in p.sessions], time.time())
         self.query = " ".join(sys.argv[1:])
         self.view = "queue"
         self.open = {}              # row_id -> bool (manual fold state)
-        self.count = {}             # row_id -> sessions shown under a host, project or parked row
+        self.count = {}             # row_id -> sessions shown under a host, project or lane row
         self.attrs = init_attrs()
         self.cursor = 0             # index into self.rows
+        self.moved = False          # the user moved the cursor; until then it stays on top
         self.top = 0                # scroll offset
         self.action = None          # result to return
         self.message = ""           # transient status line
         self.rows = []
         self.shown = {}             # project.path -> sessions passing the filter
         self.rebuild()
+        self.cursor = self.home()
         threading.Thread(target=self.start_scans, daemon=True).start()
         threading.Thread(target=self.local_loop, daemon=True).start()
 
@@ -492,14 +586,16 @@ class UI:
         last = None
         while True:
             time.sleep(POLL_INTERVAL)
-            scan = local_raw()
-            if scan != last:
-                last = scan
+            found = scan()
+            if found != last:
+                last = found
                 with self.lock:
-                    self.raw_local = scan[1]
+                    self.local = found
                     self.fresh = True
 
     def start_scans(self):
+        with open(os.path.realpath(__file__)) as f:
+            self.source = f.read()   # sent to each host to scan it
         hosts = ssh_hosts()
         self.wake = {h: threading.Event() for h in hosts}
         with self.lock:
@@ -516,17 +612,17 @@ class UI:
 
     def rescan(self, host):
         for _ in range(3):
-            out = ssh_run(host, REMOTE_SCAN)
+            out = ssh_run(host, REMOTE_SCAN, self.source)
             if out is not None:
                 break
             time.sleep(RETRY_POLL)
-        result = None if out is None else parse_scan(host, out)
-        # Agents redraw constantly; only the session list and their states matter.
-        seen = result and ([(s.name, s.path, s.last_attached) for s in result[0]], result[1])
-        if host in self.remote and seen == self.last.get(host):
+        try:
+            result = json.loads(out)
+        except (TypeError, ValueError):
+            result = None
+        if host in self.remote and result == self.remote[host]:
             return
         with self.lock:
-            self.last[host] = seen
             self.remote[host] = result
             self.fresh = True
 
@@ -542,20 +638,9 @@ class UI:
     def remote_sessions(self):
         with self.lock:
             self.fresh = False
-            found = [r for r in self.remote.values() if r]
-            raw = dict(self.raw_local)
-        for _sessions, r in found:
-            raw.update(r)
-        return [s for sessions, _ in found for s in sessions], raw
-
-    def update_states(self, raw):
-        now = time.time()
-        sessions = [s for p in self.projects for s in p.sessions]
-        self.states = compute_states(sessions, raw, self.states, now)
-        self.score = scores(now)
-
-    def state(self, sess):
-        return self.states[sess.key]
+            found = [(h, r) for h, r in self.remote.items() if r]
+            local = self.local
+        return [Session(d, host=h) for h, r in found for d in r], local
 
     # -- data / layout ----------------------------------------------------- #
     def visible_projects(self):
@@ -572,10 +657,11 @@ class UI:
         return out
 
     def is_open(self, rid):
-        # While filtering, matches reveal everything; otherwise only @local starts open.
+        # While filtering, matches reveal everything; otherwise @local and the non-empty lanes start open.
         if self.query.strip():
             return True
-        return self.open.get(rid, rid == ("host", None, None))
+        return self.open.get(rid, rid == ("host", None, None) or rid[:2] in
+                             (("lane", "RUNNING"), ("lane", "YOUR MOVE")))
 
     def rebuild(self):
         self.shown = {}
@@ -586,7 +672,12 @@ class UI:
             self.rebuild_tree()
         if self.cursor >= len(self.rows):
             self.cursor = max(0, len(self.rows) - 1)
-        self.settle()
+
+    def home(self):
+        for i, (kind, _p, s) in enumerate(self.rows):
+            if kind == "session" and LANE_OF[s.state] == "YOUR MOVE":
+                return i
+        return 0
 
     def rebuild_queue(self):
         owner = {}
@@ -594,19 +685,17 @@ class UI:
             self.shown[p.path] = sessions
             owner.update((s.key, p) for s in sessions)
         lanes = {}
-        for s in queue([s for ss in self.shown.values() for s in ss], self.states):
-            lanes.setdefault(LANE_OF[self.state(s).state], []).append(("session", owner[s.key], s))
-        rows = [("lane", "YOUR MOVE", None), *(lanes.get("YOUR MOVE") or [("clear", None, None)])]
-        for title in ("NEW", "RUNNING"):
-            if lanes.get(title):
-                rows += [("lane", title, None), *lanes[title]]
-        parked = lanes.get("PARKED", [])
-        if parked:
-            prow = ("parked", None, None)
-            rows.append(prow)
-            self.count[row_id(prow)] = len(parked)
-            if self.is_open(row_id(prow)):
-                rows += parked
+        for s in queue([s for ss in self.shown.values() for s in ss]):
+            lanes.setdefault(LANE_OF[s.state], []).append(("session", owner[s.key], s))
+        rows = []
+        for title in LANE_TITLES:
+            items = lanes.get(title, [])
+            if items or title == "YOUR MOVE":
+                lane = ("lane", title, None)
+                rows.append(lane)
+                self.count[row_id(lane)] = len(items)
+                if self.is_open(row_id(lane)):
+                    rows += items
         self.rows = rows
 
     def rebuild_tree(self):
@@ -629,14 +718,6 @@ class UI:
                     rows += [("session", p, s) for s in self.shown[p.path]]
         self.rows = rows
 
-    def settle(self):
-        if not self.rows or self.rows[self.cursor][0] not in SKIP:
-            return
-        for i in [*range(self.cursor, len(self.rows)), *range(self.cursor, -1, -1)]:
-            if self.rows[i][0] not in SKIP:
-                self.cursor = i
-                return
-
     def cur_row(self):
         return self.rows[self.cursor] if self.rows else None
 
@@ -645,8 +726,8 @@ class UI:
 
     def sweep_targets(self, now):
         return [s for ss in self.shown.values() for s in ss
-                if not s.is_current and not s.attached and self.state(s).state == "parked"
-                and now - self.state(s).at > SWEEP_AFTER and SWEEPABLE.fullmatch(s.command)]
+                if not s.is_current and not s.attached and now - s.at > SWEEP_AFTER
+                and (s.state == "new" or s.state == "idle" and SHELL.fullmatch(s.command))]
 
     def poll(self):
         if self.fresh:
@@ -669,11 +750,12 @@ class UI:
         h, w = scr.getmaxyx()
         now = time.time()
 
-        counts = Counter(st.state for st in self.states.values())
+        counts = Counter(s.state for p in self.projects for s in p.sessions)
         head = [(" tp ", curses.A_BOLD)]
-        for st in ("waiting", "ready", "new", "running"):
+        for st in ("waiting", "ready", "running"):
             head.append((f" {GLYPH[st]} {counts[st]} ", self.attrs[st] if counts[st] else curses.A_DIM))
-        head.append((f" · {counts['parked']} parked   ", curses.A_DIM))
+        empty = sum(n for st, n in counts.items() if LANE_OF[st] == "EMPTY")
+        head.append((f" · {empty} empty   ", curses.A_DIM))
         head.append((self.hosts_line(), curses.A_DIM))
         self._segs(0, head, w)
         self._segs(1, self.score_segs(), w)
@@ -683,8 +765,6 @@ class UI:
         height = max(1, body_bot - body_top)
         if self.cursor < self.top:
             self.top = self.cursor
-            while self.top > 0 and self.rows[self.top - 1][0] in SKIP:
-                self.top -= 1
         elif self.cursor >= self.top + height:
             self.top = self.cursor - height + 1
 
@@ -730,22 +810,19 @@ class UI:
         rev = curses.A_REVERSE if sel else 0
         cur = ">" if sel else " "
         if kind == "lane":
-            return [(f" {item}", curses.A_DIM)]
-        if kind == "clear":
-            return [("   ", 0), ("✓ queue clear", self.attrs["ready"]),
-                    (" · nothing needs you", curses.A_DIM)]
-        if kind == "parked":
-            fold = "-" if self.is_open(row_id(self.rows[i])) else "+"
-            text = f" {cur} {fold} PARKED {self.count[row_id(self.rows[i])]}"
-            old = len(self.sweep_targets(now))
+            rid = row_id(self.rows[i])
+            n = self.count[rid]
+            segs = [(f" {cur} {'-' if self.is_open(rid) else '+'} {item} {n}", rev | curses.A_BOLD)]
+            if item == "YOUR MOVE" and not n:
+                segs += [("  ✓ queue clear", self.attrs["ready"]), (" · nothing needs you", curses.A_DIM)]
+            old = len(self.sweep_targets(now)) if item == "EMPTY" else 0
             if old:
-                text += f" · {old} older than 3 days · ^X sweep"
-            return [(text, rev | curses.A_DIM)]
-        st = self.state(sess)
+                segs.append((f" · {old} older than 3 days · ^X sweep", curses.A_DIM))
+            return segs
         name = sess.key[:nw]
-        tail = f"{item.display[:pw]:<{pw}}  {fmt_age(now - st.at):>4} "
-        dim = curses.A_DIM if st.state == "parked" else 0
-        segs = [(f" {cur} ", rev), (GLYPH[st.state], self.attrs[st.state] | rev),
+        tail = f"{item.display[:pw]:<{pw}}  {fmt_age(now - sess.at):>4} "
+        dim = curses.A_DIM if sess.state == "idle" else 0
+        segs = [(f" {cur} ", rev), (GLYPH[sess.state], self.attrs[sess.state] | rev),
                 (f" {name[:len(sess.name)]}", rev | dim)]
         if len(name) > len(sess.name):
             segs.append((name[len(sess.name):], rev | curses.A_DIM))
@@ -759,15 +836,14 @@ class UI:
         kind, proj, sess = row
         cursor = ">" if i == self.cursor else " "
         if kind == "session":
-            st = self.state(sess)
-            details = [st.state, fmt_age(now - st.at)]
+            details = [sess.state, fmt_age(now - sess.at)]
             if sess.is_current:
                 details.append("you")
             elif sess.linked:
                 details.append("linked")
             elif sess.attached:
                 details.append("attached")
-            return [(f" {cursor}       ", 0), (GLYPH[st.state], self.attrs[st.state]),
+            return [(f" {cursor}       ", 0), (GLYPH[sess.state], self.attrs[sess.state]),
                     (f" {sess.name}", 0), ("  " + " / ".join(details), curses.A_DIM)]
         fold = "-" if self.is_open(row_id(row)) else "+"
         name = host_label(proj) if kind == "host" else f"  {proj.display}"
@@ -790,11 +866,9 @@ class UI:
 
     # -- navigation -------------------------------------------------------- #
     def move(self, delta):
-        i = self.cursor + delta
-        while 0 <= i < len(self.rows) and self.rows[i][0] in SKIP:
-            i += delta
-        if 0 <= i < len(self.rows):
-            self.cursor = i
+        self.moved = True
+        if self.rows:
+            self.cursor = max(0, min(len(self.rows) - 1, self.cursor + delta))
 
     def index_of(self, rid):
         for i, row in enumerate(self.rows):
@@ -805,7 +879,7 @@ class UI:
     def parent_id(self, row):
         kind, item, sess = row
         if kind == "session" and self.view == "queue":
-            return ("parked", None, None) if self.state(sess).state == "parked" else None
+            return "lane", LANE_OF[sess.state], None
         if kind == "session":
             return "project", item.path, None
         if kind == "project":
@@ -897,7 +971,7 @@ class UI:
             return
         kind, proj, sess = row
         if kind in GROUPS:
-            self.message = "delete a project or a session (^X sweeps old parked ones)"
+            self.message = "delete a project or a session (^X sweeps old empty ones)"
             return
         if kind == "session":
             if sess.is_current:
@@ -924,10 +998,10 @@ class UI:
     def on_sweep(self):
         targets = self.sweep_targets(time.time())
         if not targets:
-            self.message = "no parked session is older than 3 days"
+            self.message = "no empty session is older than 3 days"
             return
-        targets.sort(key=lambda s: self.state(s).at)
-        prompt = f"Sweep {len(targets)} parked session(s) older than 3 days?"
+        targets.sort(key=lambda s: s.at)
+        prompt = f"Sweep {len(targets)} empty session(s) older than 3 days?"
         if not self.confirm_modal(prompt, [s.key for s in targets]):
             self.message = "sweep cancelled"
             return
@@ -943,21 +1017,20 @@ class UI:
             if ssh_run(host, f"{REMOTE_PATH}; {kills}") is None:
                 error = f"could not reach {host}"
                 continue
+            gone = {s.name for s in mine}
             with self.lock:   # the next scan confirms
                 if self.remote.get(host):
-                    sessions, raw = self.remote[host]
-                    self.remote[host] = ([s for s in sessions if s not in mine], raw)
+                    self.remote[host] = [d for d in self.remote[host] if d["name"] not in gone]
         self.refresh_data()
         return error
 
     def refresh_data(self):
-        row = self.cur_row()
-        sessions, raw = self.remote_sessions()
-        self.projects = load_projects(sessions)
-        self.update_states(raw)
+        row = self.cur_row() if self.moved else None
+        remote, local = self.remote_sessions()
+        self.projects = load_projects(remote, local)
+        self.score = scores([s for p in self.projects for s in p.sessions], time.time())
         self.rebuild()
-        if row:   # keep the cursor on the same row when scans add rows above it
-            self.cursor = self.index_of(row_id(row))
+        self.cursor = self.index_of(row_id(row)) if row else self.home()   # same row when scans add rows above
 
     # -- modals ------------------------------------------------------------ #
     def _popup(self, lines, height, width):
@@ -1029,7 +1102,7 @@ class UI:
             for i in range(top, min(len(sessions), top + rows)):
                 s = sessions[i]
                 mark = "x" if s.name in picked else " "
-                lines.append((f"{'>' if i == cur else ' '} [{mark}] {s.name}  {self.state(s).state}",
+                lines.append((f"{'>' if i == cur else ' '} [{mark}] {s.name}  {s.state}",
                               curses.A_BOLD if i == cur else 0))
             lines += [("", 0), ("space pick  a all  enter open  esc cancel", curses.A_DIM)]
             width = max(len(t) for t, _ in lines) + 6
@@ -1118,8 +1191,8 @@ class UI:
                     self.rebuild(); continue
                 if ch.isprintable():
                     self.query += ch
-                    self.cursor = 0
-                    self.rebuild(); continue
+                    self.rebuild()
+                    self.cursor = self.home(); continue
             else:
                 if ch == curses.KEY_UP:
                     self.move(-1)
@@ -1151,21 +1224,24 @@ def main(stdscr):
 
 
 def cli(args):
-    order, states = local_queue()
+    if args[0] == "--scan":
+        print(json.dumps(scan()))
+        return 0
+    order = local_queue()
     if args[0] == "--queue":
         for s in order:
-            print(f"{states[s.key].state}{SEP}{s.key}")
+            print(f"{s.state}{SEP}{s.key}")
         return 0
     cur = args[1] if len(args) > 1 else current_session()
     for s in order:
-        if s.name != cur and states[s.key].state in ACTION:
+        if s.name != cur and LANE_OF[s.state] == "YOUR MOVE":
             print(s.key)
             return 0
     return 1
 
 
 def run():
-    if sys.argv[1:2] in (["--queue"], ["--next"]):
+    if sys.argv[1:2] in (["--scan"], ["--queue"], ["--next"]):
         sys.exit(cli(sys.argv[1:]))
     locale.setlocale(locale.LC_ALL, "")
     action = curses.wrapper(main)

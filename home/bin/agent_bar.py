@@ -21,10 +21,9 @@ def save(path, text):
 def sessions():
     sys.path.insert(0, os.path.expanduser("~/.config/tp"))
     import tp_tui as tp  # the same states as tp's queue
-    order, states = tp.local_queue()
-    away = [s for s in order if not s.attached]
-    return ([s.name for s in away if states[s.key].state == "waiting"],
-            [s.name for s in away if states[s.key].state == "ready"])
+    away = [s for s in tp.local_queue() if not s.attached]
+    return ([s.name for s in away if s.state == "waiting"],
+            [s.name for s in away if s.state == "ready"])
 
 
 def names(label, items):
