@@ -10,9 +10,9 @@ const pidFile = `${pidDir}/${process.pid}`;
 const STOP = new Set(["a", "an", "and", "the", "of", "for", "to", "in", "on", "with", "from", "by"]);
 
 // Run a Claude Code hook script with a Claude-shaped event on stdin; returns its JSON reply.
-function claudeHook(script: string, event: object): Promise<any> {
+function claudeHook(script: string, event: object, args: string[] = []): Promise<any> {
 	return new Promise((resolve) => {
-		const p = spawn(`${home}/.claude/hooks/${script}`, [], { stdio: ["pipe", "pipe", "ignore"] });
+		const p = spawn(`${home}/.claude/hooks/${script}`, args, { stdio: ["pipe", "pipe", "ignore"] });
 		let out = "";
 		p.stdout.on("data", (d) => (out += d));
 		p.on("close", () => {
@@ -33,8 +33,15 @@ const slug = (s: string, stop = new Set<string>()) =>
 export default function (pi: ExtensionAPI) {
 	let timer: ReturnType<typeof setInterval> | undefined;
 	let titling = false;
+	const tpState = (state: string, ctx: { hasUI: boolean }) => {
+		if (ctx.hasUI) void claudeHook("tp_state.sh", {}, [state]);
+	};
+
+	pi.on("before_agent_start", async (_event, ctx) => tpState("running", ctx));
+	pi.on("agent_settled", async (_event, ctx) => tpState("ready", ctx));
 
 	pi.on("session_start", async (_event, ctx) => {
+		if (!ctx.sessionManager.getEntries().some((e: any) => e.type === "message")) tpState("new", ctx);
 		// tmux-resurrect's agents.sh reads this to reopen the same session after a reboot.
 		const file = ctx.sessionManager.getSessionFile();
 		if (file) {

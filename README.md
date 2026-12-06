@@ -20,12 +20,17 @@ Try the whole setup, take just the parts you need, or fork it and make it your o
   doing, using [Ghostty's quick terminal](config/ghostty/config).
   opt+shift+1..9 splits it into that many even panes, dropping idle shells
   first. ([`ghostty_panes.py`](home/bin/ghostty_panes.py))
-- **`tp` shows every agent at a glance.** One list of tmux sessions, grouped by
-  project, each tagged *active*, *waiting* (it needs you), or *idle* (done).
-  Type to filter, Enter to jump in. Enter on a project lets you tick several
+- **`tp` is a queue of your agents.** The sessions that need you come first, oldest
+  first: *waiting* on a question (red ▲), *ready*, done and not yet opened (green ✓),
+  *new* and still empty (blue ○), then *running* (yellow ◐); the ones you already
+  opened fold into one *parked* row, and Ctrl-X sweeps those older than 3 days. The
+  header counts each state and keeps score: today's replies and their median wait,
+  against yesterday. Shift+Ctrl+Down, from any session, jumps to the next one that
+  needs you. A Claude Code hook and a pi event ([`tp_state.sh`](claude/hooks/tp_state.sh))
+  record each session's state. Tab shows the project tree. Type to filter, Enter to jump in. Enter on a project lets you tick several
   sessions and opens them across the Ghostty splits, adding splits as needed.
   Sessions on your ssh hosts show up too: each VM is a folded `@host` row
-  above the open `@local` one, found in the background so a slow or stopped
+  in the tree, found in the background so a slow or stopped
   VM never holds up the list; Enter opens a VM session without an ssh step first. ([`tp_tui.py`](config/tp/tp_tui.py))
 - **Agents survive a reboot.** Restart the Mac and every Claude and pi
   pane comes back in the same conversation, not a blank one.

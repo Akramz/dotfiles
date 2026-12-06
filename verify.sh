@@ -16,6 +16,9 @@ git ls-files '*.json' ':!vscode/' | while read -r f; do jq empty "$f" 2>/dev/nul
 echo "== pi extensions"
 if command -v pi >/dev/null; then out="$(node pi/tests/e2e.mjs 2>&1)" || { echo "$out"; exit 1; }; echo "$out" | tail -1; else echo "pi not installed, skipping"; fi
 
+echo "== tp"
+if command -v tmux >/dev/null; then python3 config/tp/test_tp.py; else echo "tmux not installed, skipping"; fi
+
 echo "== sandbox install"
 sandbox="$(mktemp -d)"
 trap 'rm -rf "$sandbox"' EXIT

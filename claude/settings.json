@@ -27,7 +27,14 @@
     "anthropic-skills:skill-creator": "off"
   },
   "hooks": {
+    "UserPromptSubmit": [
+      { "hooks": [{ "type": "command", "command": "$HOME/.claude/hooks/tp_state.sh running", "timeout": 5 }] }
+    ],
+    "Stop": [
+      { "hooks": [{ "type": "command", "command": "$HOME/.claude/hooks/tp_state.sh ready", "timeout": 5 }] }
+    ],
     "SessionStart": [
+      { "hooks": [{ "type": "command", "command": "$HOME/.claude/hooks/tp_state.sh new", "timeout": 5 }] },
       {
         "matcher": "",
         "hooks": [
