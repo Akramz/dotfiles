@@ -1,0 +1,1 @@
+- 2026-12-06 Once Safaricom's international link recovers, run `brew upgrade --cask qgis` (the download stalled at ~20 KB/s)
