@@ -133,6 +133,7 @@ LINKS_MAC=(
   "home/bin/mac-sshd|$HOME/bin/mac-sshd"
   "home/bin/vlink|$HOME/bin/vlink"
   "config/ghostty/config|$HOME/Library/Application Support/com.mitchellh.ghostty/config"
+  "config/rex/init.lua|$HOME/.config/rex/init.lua"
   "vscode/settings.json|$HOME/Library/Application Support/Code/User/settings.json"
   "vscode/keybindings.json|$HOME/Library/Application Support/Code/User/keybindings.json"
 )
@@ -214,6 +215,23 @@ bundle_check_and_install() {  # bundle_check_and_install <label> <Brewfile path>
   brew bundle install --file="$file" || fail "brew bundle had failures ($label)"
 }
 
+# Rex has no Homebrew cask: install its signed DMG. The app updates itself.
+ensure_rex() {
+  [[ -d /Applications/Rex.app ]] && { same "Rex"; return 0; }
+  local tmp mnt
+  tmp="$(mktemp -d)"
+  if ! curl -fsSL -o "$tmp/Rex.dmg" https://blob.superlogical.com/download/rex-app/stable/latest.dmg; then
+    fail "Rex download failed"; rm -rf "$tmp"; return 1
+  fi
+  mnt="$(hdiutil attach -nobrowse -readonly "$tmp/Rex.dmg" | awk -F'\t' 'END { print $NF }')"
+  if spctl -a "$mnt/Rex.app" 2>/dev/null; then
+    ditto "$mnt/Rex.app" /Applications/Rex.app && changed "Rex"
+  else
+    fail "Rex.app failed the Gatekeeper check"
+  fi
+  hdiutil detach -quiet "$mnt"; rm -rf "$tmp"
+}
+
 stage_brew() {
   stage "brew"
 
@@ -236,6 +254,7 @@ stage_brew() {
   fi
 
   bundle_check_and_install "$BREWFILE" "$DOTFILES/$BREWFILE"
+  (( IS_MAC )) && ensure_rex
 
   local layer
   for layer in "${LAYERS[@]}"; do
@@ -405,7 +424,7 @@ stage_macos() {
   stage "macos"
   local before=$CHANGES
 
-  confirm "Set key repeat, autocorrect off, Dock, Finder and Chrome tab keys?" \
+  confirm "Set key repeat, autocorrect off, Dock, Finder, Chrome tab keys and Rex's quick terminal?" \
     || { skip "macOS settings (declined)"; return 0; }
 
   # Keyboard: fastest repeat, shortest delay. The single most-felt setting.
@@ -439,6 +458,16 @@ stage_macos() {
   set_app_shortcut com.google.Chrome "Select Previous Tab" '@~\Uf700'
   set_app_shortcut com.google.Chrome "Select Next Tab" '@~\Uf701'
   (( CHANGES > before )) && warn "restart Chrome (cmd+Q) to pick up its shortcuts"
+
+  # Rex's quick terminal (opt+space, config/rex/init.lua) fills the screen with no title bar
+  # and stays up when another app takes focus, like Ghostty's ctrl+space one.
+  before=$CHANGES
+  set_default com.superlogical.rex Workspace.quickTerminalPin string top
+  set_default com.superlogical.rex Workspace.quickTerminalPinWidthPercent int 100
+  set_default com.superlogical.rex Workspace.quickTerminalPinHeightPercent int 100
+  set_default com.superlogical.rex Workspace.quickTerminalHidesOnFocusLoss bool false
+  set_default com.superlogical.rex Workspace.quickTerminalToolbarBehavior string hidden
+  (( CHANGES > before )) && warn "quit and reopen Rex (cmd+Q) to pick up its quick terminal settings"
   return 0
 }
 
@@ -810,6 +839,7 @@ doctor_health() {
     flag=--version; [[ $tool == tmux ]] && flag=-V
     "$tool" "$flag" >/dev/null 2>&1 || fail "$tool is installed but does not run: try $tool $flag"
   done
+  if (( IS_MAC )) && [[ ! -d /Applications/Rex.app ]]; then fail "Rex is missing: ./install.sh brew"; fi
 
   if have uv; then
     for d in "$(uv tool dir 2>/dev/null)"/*/; do

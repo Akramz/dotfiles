@@ -176,7 +176,7 @@ before using this setup.
 |---|---|
 | [`install.sh`](install.sh) | one script: install, `doctor`, `pull` |
 | [`home/`](home) | zsh, tmux, and Git configs, plus small scripts for `~/bin` |
-| [`config/`](config) | `tp`, the resurrect strategy, Ghostty |
+| [`config/`](config) | `tp`, the resurrect strategy, Ghostty, [Rex](https://www.superlogical.com/rex) |
 | [`claude/`](claude) | agent instructions, settings, and skills (shared with pi) |
 | [`pi/`](pi) | pi settings and the extensions that make it work like Claude Code |
 | [`vscode/`](vscode) | its settings |

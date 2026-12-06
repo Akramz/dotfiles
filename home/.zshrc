@@ -177,5 +177,8 @@ if [[ $OSTYPE == darwin* ]]; then
   for n in {1..9}; do bindkey "\e[901${n}~" _ghostty_panes; done
 fi
 
+# Rex puts its own `rex` first on PATH; keep it first after the lines above.
+[[ -n "${REX_BIN_DIR:-}" ]] && export PATH="$REX_BIN_DIR:$PATH"
+
 # Your own aliases: personal/zshrc, linked here by install.sh.
 [[ -f "$HOME/.config/zsh/local.zsh" ]] && source "$HOME/.config/zsh/local.zsh"

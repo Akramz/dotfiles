@@ -14,7 +14,7 @@ cd "${CLAUDE_PROJECT_DIR:-$PWD}" 2>/dev/null || exit 0
 [ -f .gitmodules ] || exit 0
 
 ## `git submodule status` prefixes uninitialized entries with '-'.
-git submodule status 2>/dev/null | grep -q '^-' || exit 0
+grep -q '^-' < <(git submodule status 2>/dev/null) || exit 0
 
 if out="$(git submodule update --init --recursive 2>&1)"; then
   exit 0

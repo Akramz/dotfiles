@@ -55,6 +55,7 @@ macOS will not grant these from a script. Grant them on first launch, or in
 - [ ] **superwhisper**: set the dictation hotkey and download a model (none ship with it).
 - [ ] **Wispr Flow**: sign in and set the dictation hotkey.
 - [ ] **Ghostty**: nothing to do. It opens *no* window on launch; press ctrl+space. If the hotkey dies (macOS disables Ghostty's event tap after a timeout), run `poke-ghostty` instead of relaunching.
+- [ ] **Rex**: open it once. opt+space then shows its full-screen quick terminal from any app ([`config/rex/init.lua`](config/rex/init.lua), look set in `install.sh macos`); fn+space is Wispr Flow's.
 - [ ] **Chrome**: quit and reopen it (cmd+Q) to pick up the tab shortcuts.
 - [ ] **VS Code**: if `install.sh vscode` warned about the `code` CLI, run *Shell Command: Install 'code' command in PATH* from the command palette, then `./install.sh vscode`.
 
