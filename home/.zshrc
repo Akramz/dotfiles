@@ -84,14 +84,14 @@ tp() {
   esac
 }
 
-# _tp_launch CMD DEFAULT_NAME ARGS…
+# _tp_launch CMD ARGS…   (no name: the next free <folder>-N, as in tp)
 _tp_launch() {
-  local cmd=$1 def=$2; shift 2
+  local cmd=$1; shift
   local -a args=("${@:#-*}")
   local dir=${args[2]:-$PWD}
   [[ -d $dir ]] && dir=${dir:a}
   set -- ${(M)@:#-*}
-  _tp_new "${args[1]:-$def}" "$dir" "$cmd ${(j: :)${(q)@}}"
+  _tp_new "${args[1]:-$(python3 ~/.config/tp/tp_tui.py --name "$dir")}" "$dir" "$cmd ${(j: :)${(q)@}}"
 }
 # TAB on the path: local folders and ssh hosts, then folders on that host (as scp completes them)
 _tp_launch_complete() {
@@ -103,8 +103,8 @@ _tp_launch_complete() {
 }
 # cld / pie <name> [dir | host:dir] [--flag…]   new Claude / pi session in dir
 # (default: here), or on an ssh host (host: alone is its ~); dash args go to the CLI
-cld() { _tp_launch 'claude --permission-mode auto' '' "$@" }
-pie() { _tp_launch pi pi "$@" }
+cld() { _tp_launch 'claude --permission-mode auto' "$@" }
+pie() { _tp_launch pi "$@" }
 compdef _tp_launch_complete cld pie
 
 # vcp — copy files or folders to or from a VM, or from one VM to another (streamed through

@@ -19,7 +19,8 @@ folded). Enter on a remote session opens it in a local NAME@HOST window.
 
 Arguments pre-fill the filter (`tp_tui.py general`). Without the UI:
   --scan           print the local sessions and their states as JSON (how hosts are scanned)
-  --queue          print "state<TAB>session" per local session, in queue order
+  --queue          print "state<TAB>session<TAB>agent" per local session, in queue order
+  --name DIR       print the next free DIR-N session name (what cld/pie use with no name)
   --next [CUR]     print the first local waiting or ready session, other than CUR
 
 Interaction (always-on type-to-filter):
@@ -326,7 +327,8 @@ def scan():
         created = int(created) if created.isdigit() else 0
         state, at = state_of(screen, kind, info, created)
         out.append({"name": name, "path": path, "created": created, "attached": attached not in ("", "0"),
-                    "command": command, "state": state, "at": at, "waits": (info or {}).get("waits", [])})
+                    "command": command, "state": state, "at": at, "waits": (info or {}).get("waits", []),
+                    "kind": kind})
     if {p: CHATS[p][0] for p in files if p in CHATS} != {p: before.get(p) for p in files if p in CHATS}:
         save_chats(files)
     return out
@@ -379,11 +381,11 @@ def current_session():
 
 
 class Session:
-    __slots__ = ("name", "path", "created", "attached", "command", "state", "at", "waits",
+    __slots__ = ("name", "path", "created", "attached", "command", "state", "at", "waits", "kind",
                  "is_current", "host", "linked")
 
     def __init__(self, d, cur=None, host=None):
-        for k in ("name", "path", "created", "attached", "command", "state", "at", "waits"):
+        for k in ("name", "path", "created", "attached", "command", "state", "at", "waits", "kind"):
             setattr(self, k, d[k])
         self.is_current = d["name"] == cur
         self.host = host          # None for a local session
@@ -513,9 +515,9 @@ def sanitize(name):
     return out or "session"
 
 
-def next_session_name(base, existing):
-    """First free ``base-N`` not already used by any session."""
-    n = 1
+def next_session_name(leaf, existing):
+    """First free ``leaf-N`` (made tmux-legal, lower-cased) not already used by any session."""
+    base, n = sanitize(leaf).lower(), 1
     while f"{base}-{n}" in existing:
         n += 1
     return f"{base}-{n}"
@@ -658,7 +660,7 @@ class UI:
             if not q or q in p.display.lower() or q in host_label(p.host):
                 hits = p.sessions
             else:
-                hits = [s for s in p.sessions if q in s.name.lower()]
+                hits = [s for s in p.sessions if q in s.name.lower() or q == s.kind]
             if hits:
                 out.append((p, hits))
         return out
@@ -837,6 +839,7 @@ class UI:
         if len(name) > len(sess.name):
             segs.append((name[len(sess.name):], rev | curses.A_DIM))
         segs.append((" " * (nw - len(name) + 2) + tail, rev | dim))
+        segs.append((f" {sess.kind or '':<6} ", rev | curses.A_DIM))
         if sess.is_current:
             segs.append((" you", curses.A_DIM))
         return segs
@@ -847,6 +850,8 @@ class UI:
         cursor = ">" if i == self.cursor else " "
         if kind == "session":
             details = [sess.state, fmt_age(now - sess.at)]
+            if sess.kind:
+                details.append(sess.kind)
             if sess.is_current:
                 details.append("you")
             elif sess.linked:
@@ -959,9 +964,7 @@ class UI:
             self.message = "pick a project or a session for the new session"
             return
         proj = row[1]
-        # lower-cased, e.g. blog-1, blog-2
-        base = sanitize(proj.leaf).lower()
-        default = next_session_name(base, self.existing_names(proj.host))
+        default = next_session_name(proj.leaf, self.existing_names(proj.host))
         name = self.text_modal(f"New pi session in {proj.where}", default)
         if name is None:
             return
@@ -1237,10 +1240,13 @@ def cli(args):
     if args[0] == "--scan":
         print(json.dumps(scan()))
         return 0
+    if args[0] == "--name":
+        print(next_session_name(Project(args[1]).leaf, set(tmux("list-sessions", "-F", "#{session_name}")[1].split())))
+        return 0
     order = local_queue()
     if args[0] == "--queue":
         for s in order:
-            print(f"{s.state}{SEP}{s.key}")
+            print(f"{s.state}{SEP}{s.key}{SEP}{s.kind or '-'}")
         return 0
     cur = args[1] if len(args) > 1 else current_session()
     for s in order:
@@ -1251,7 +1257,7 @@ def cli(args):
 
 
 def run():
-    if sys.argv[1:2] in (["--scan"], ["--queue"], ["--next"]):
+    if sys.argv[1:2] in (["--scan"], ["--queue"], ["--next"], ["--name"]):
         sys.exit(cli(sys.argv[1:]))
     locale.setlocale(locale.LC_ALL, "")
     action = curses.wrapper(main)

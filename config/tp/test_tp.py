@@ -98,12 +98,14 @@ try:
 
     deadline = time.time() + 5
     got = queue()
-    while {n: st for st, n in got} != want and time.time() < deadline:
+    while {n: st for st, n, _ in got} != want and time.time() < deadline:
         got = queue()
-    assert {n: st for st, n in got} == want, got
-    lane = [tp_tui.LANE_OF[st] for st, _ in got]
+    assert {n: st for st, n, _ in got} == want, got
+    kinds = {n: a.__name__ if a else "-" for n, (_, _, a, _) in sessions.items()}
+    assert {n: k for _, n, k in got} == kinds, got
+    lane = [tp_tui.LANE_OF[st] for st, *_ in got]
     assert lane == sorted(lane, key=tp_tui.LANE_TITLES.index), got
-    assert [n for st, n in got if tp_tui.LANE_OF[st] == "YOUR MOVE"] == ["pidone", "ask", "done"], got
+    assert [n for st, n, _ in got if tp_tui.LANE_OF[st] == "YOUR MOVE"] == ["pidone", "ask", "done"], got
     assert run([*tp, "--next"]).strip() == "pidone"
     assert run([*tp, "--next", "pidone"]).strip() == "ask"
     found = [s for p in tp_tui.load_projects() for s in p.sessions]
