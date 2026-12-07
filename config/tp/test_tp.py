@@ -72,6 +72,8 @@ def pi_msg(uid, parent, role, ago):
 
 sessions = {
     "run": ("esc to interrupt", "running", claude, [msg("a", None, "user", 60, "go")]),
+    "bg": ("✻ Waiting for 1 background agent to finish", "running", claude,
+           [msg("a", None, "user", 900, "go"), msg("b", "a", "assistant", 800, "ok")]),
     "ask": ("❯ 1. Yes", "waiting", claude, [msg("a", None, "user", 900, "go"), msg("b", "a", "assistant", 800, "ok")]),
     "done": ("", "ready", claude, [msg("a", None, "user", 3600, "go"), msg("b", "a", "assistant", 3500, "ok"),
                                     msg("c", "b", "user", 3000, "more"), msg("d", "c", "assistant", 2900, "ok")]),

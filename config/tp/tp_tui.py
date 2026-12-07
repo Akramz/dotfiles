@@ -72,8 +72,9 @@ TMUX = shutil.which("tmux", path=os.pathsep.join([*BREW, os.environ.get("PATH", 
 # --- live status ---------------------------------------------------------- #
 # How a Claude (--permission-mode auto) pane reads, per state. Tune these against
 # real `tmux capture-pane -p -t <session>` output if a state is misread.
-# Claude prints "esc to interrupt"; pi prints a braille spinner and "Working".
-WORKING_RE = re.compile(r"esc to interrupt|^ *[\u2800-\u28ff] Working", re.I | re.M)
+# Claude prints "esc to interrupt", or "Waiting for N background agent(s)" when its
+# turn is paused on subagents; pi prints a braille spinner and "Working".
+WORKING_RE = re.compile(r"esc to interrupt|Waiting for \d+ background agent|^ *[\u2800-\u28ff] Working", re.I | re.M)
 # Blocked-needs-you = an interactive numbered selection cursor (`❯ 1.`), which
 # every Claude dialog renders (permission / plan-approval / question), plus the
 # exact permission phrase. Kept specific so ordinary prose ("would you like…")
@@ -523,8 +524,12 @@ def next_session_name(base, existing):
 # --------------------------------------------------------------------------- #
 # TUI
 # --------------------------------------------------------------------------- #
+LANE_STATE = {LANE_OF[s]: s for s in reversed(LANES)}   # lane -> the state whose color it wears
+
+
 def init_attrs():
-    attrs = {"host": curses.A_BOLD, "idle": curses.A_DIM, "waiting": curses.A_BOLD,
+    attrs = {**dict.fromkeys(LANE_STATE, curses.A_BOLD | curses.A_REVERSE),
+             "host": curses.A_BOLD, "idle": curses.A_DIM, "waiting": curses.A_BOLD,
              "ready": curses.A_BOLD, "new": 0, "running": 0}
     try:
         curses.start_color()
@@ -535,6 +540,9 @@ def init_attrs():
         for i, (k, color) in enumerate(pairs, 1):
             curses.init_pair(i, color, -1)
             attrs[k] = curses.color_pair(i)
+        for i, (lane, st) in enumerate(LANE_STATE.items(), len(pairs) + 1):
+            curses.init_pair(i, curses.COLOR_BLACK, dict(pairs)[st])
+            attrs[lane] = curses.color_pair(i) | curses.A_BOLD
         attrs["host"] |= curses.A_BOLD
     except curses.error:
         pass
@@ -577,7 +585,6 @@ class UI:
         self.rows = []
         self.shown = {}             # project.path -> sessions passing the filter
         self.rebuild()
-        self.cursor = self.home()
         threading.Thread(target=self.start_scans, daemon=True).start()
         threading.Thread(target=self.local_loop, daemon=True).start()
 
@@ -778,7 +785,7 @@ class UI:
         for i in range(self.top, min(len(self.rows), self.top + height)):
             y = body_top + (i - self.top)
             if self.view == "queue":
-                self._segs(y, self.queue_segs(i, nw, pw, now), w)
+                self._segs(y, self.queue_segs(i, nw, pw, now, w), w)
             else:
                 self._segs(y, self.tree_segs(i, now), w)
 
@@ -804,7 +811,7 @@ class UI:
                          self.attrs["ready" if better else "waiting"]))
         return segs
 
-    def queue_segs(self, i, nw, pw, now):
+    def queue_segs(self, i, nw, pw, now, w):
         kind, item, sess = self.rows[i]
         sel = i == self.cursor
         rev = curses.A_REVERSE if sel else 0
@@ -812,12 +819,15 @@ class UI:
         if kind == "lane":
             rid = row_id(self.rows[i])
             n = self.count[rid]
-            segs = [(f" {cur} {'-' if self.is_open(rid) else '+'} {item} {n}", rev | curses.A_BOLD)]
+            segs = [(f" {cur} {'-' if self.is_open(rid) else '+'} {item} {n}",
+                     self.attrs[LANE_STATE[item]] | curses.A_BOLD)]
             if item == "YOUR MOVE" and not n:
                 segs += [("  ✓ queue clear", self.attrs["ready"]), (" · nothing needs you", curses.A_DIM)]
             old = len(self.sweep_targets(now)) if item == "EMPTY" else 0
             if old:
                 segs.append((f" · {old} older than 3 days · ^X sweep", curses.A_DIM))
+            if sel:
+                return [("".join(t for t, _ in segs).ljust(w), self.attrs[item])]
             return segs
         name = sess.key[:nw]
         tail = f"{item.display[:pw]:<{pw}}  {fmt_age(now - sess.at):>4} "
@@ -1030,7 +1040,7 @@ class UI:
         self.projects = load_projects(remote, local)
         self.score = scores([s for p in self.projects for s in p.sessions], time.time())
         self.rebuild()
-        self.cursor = self.index_of(row_id(row)) if row else self.home()   # same row when scans add rows above
+        self.cursor = self.index_of(row_id(row)) if row else 0   # same row when scans add rows above
 
     # -- modals ------------------------------------------------------------ #
     def _popup(self, lines, height, width):
@@ -1192,7 +1202,7 @@ class UI:
                 if ch.isprintable():
                     self.query += ch
                     self.rebuild()
-                    self.cursor = self.home(); continue
+                    self.cursor, self.moved = self.home(), True; continue
             else:
                 if ch == curses.KEY_UP:
                     self.move(-1)
