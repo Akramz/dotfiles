@@ -37,8 +37,9 @@ Try the whole setup, take just the parts you need, or fork it and make it your o
 - **Agents survive a reboot.** Restart the Mac and every Claude and pi
   pane comes back in the same conversation, not a blank one.
   ([`agents.sh`](config/tmux-resurrect/agents.sh))
-- **One skills folder for every agent.** Write a skill once; Claude and pi
-  both get it. ([`claude/skills`](claude/skills))
+- **One skills folder for every agent.** Write a skill or a slash command once;
+  Claude and pi both get it. ([`claude/skills`](claude/skills),
+  [`claude/commands`](claude/commands))
 - **Less typing in the shell.** `cd` and `z` list the new folder; `up` updates
   brew and Claude Code. A new shell starts in about 0.3 s.
   ([`home/.zshrc`](home/.zshrc))

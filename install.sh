@@ -114,6 +114,7 @@ LINKS_ALL=(
   "claude/init-submodules.sh|$HOME/.claude/init-submodules.sh"
   "claude/hooks|$HOME/.claude/hooks"
   "claude/skills|$HOME/.claude/skills"
+  "claude/commands|$HOME/.claude/commands"
   # pi reads one context file from its agent dir; pi/extensions/claude-context.ts expands
   # its @ imports and loads the project memory, as Claude Code does.
   "claude/CLAUDE.md|$HOME/.pi/agent/AGENTS.md"
