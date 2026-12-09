@@ -5,7 +5,8 @@ tp opens on a queue of the agent chats, in three lanes you fold with Left:
   RUNNING     ◐ the agent works (yellow)
   YOUR MOVE   ▲ the agent asks you a question (red), ✓ it stopped (green)
   EMPTY       ○ a new or cleared chat (blue), · no agent (folded at start)
-Newest first in each lane. The screen tells running and waiting apart; the chat
+Newest first in each lane. A session that a terminal has open (attached) is
+marked `open`. The screen tells running and waiting apart; the chat
 itself tells empty from not: the chat a claude process has open is named in
 ~/.claude/sessions/<pid>.json, a pi one's in ~/.pi/agent/pids/<pid>, and a chat
 is empty when its open branch (what resume shows) has no agent
@@ -396,6 +397,10 @@ class Session:
         """The tmux name here: its own, or that of a remote session's local window."""
         return f"{self.name}@{self.host}" if self.host else self.name
 
+    @property
+    def mark(self):
+        return "you" if self.is_current else "open" if self.attached else ""
+
 
 class Project:
     __slots__ = ("path", "dir", "leaf", "display", "sessions", "host")
@@ -418,8 +423,6 @@ def load_projects(remote=(), local=None):
     sessions replace their local NAME@HOST windows."""
     cur = current_session()
     twins = {s.key: s for s in remote}
-    for s in remote:
-        s.linked = s.is_current = False
     groups = {}
 
     def add(sess):
@@ -431,7 +434,7 @@ def load_projects(remote=(), local=None):
     for d in scan() if local is None else local:
         twin = twins.get(d["name"])
         if twin:
-            twin.linked, twin.is_current = True, d["name"] == cur
+            twin.linked, twin.is_current, twin.attached = True, d["name"] == cur, d["attached"]
         else:
             add(Session(d, cur))
     for s in remote:
@@ -840,8 +843,8 @@ class UI:
             segs.append((name[len(sess.name):], rev | curses.A_DIM))
         segs.append((" " * (nw - len(name) + 2) + tail, rev | dim))
         segs.append((f" {sess.kind or '':<6} ", rev | curses.A_DIM))
-        if sess.is_current:
-            segs.append((" you", curses.A_DIM))
+        if sess.mark:
+            segs.append((f" {sess.mark}", self.attrs["host"] if sess.mark == "open" else curses.A_DIM))
         return segs
 
     def tree_segs(self, i, now):
@@ -852,12 +855,10 @@ class UI:
             details = [sess.state, fmt_age(now - sess.at)]
             if sess.kind:
                 details.append(sess.kind)
-            if sess.is_current:
-                details.append("you")
-            elif sess.linked:
+            if sess.mark:
+                details.append(sess.mark)
+            if sess.linked:
                 details.append("linked")
-            elif sess.attached:
-                details.append("attached")
             return [(f" {cursor}       ", 0), (GLYPH[sess.state], self.attrs[sess.state]),
                     (f" {sess.name}", 0), ("  " + " / ".join(details), curses.A_DIM)]
         fold = "-" if self.is_open(row_id(row)) else "+"
