@@ -10,4 +10,4 @@ A managed work Mac can block `pypi.org` and `files.pythonhosted.org`. Install Py
 
 ## GitHub credentials
 
-With a personal and a corporate GitHub account, the macOS keychain helper can hand back the wrong one, and a push fails with a misleading **"Repository not found"**. The fix is a repo-local `credential.helper = !gh auth git-credential`.
+With a personal and a corporate GitHub account, `~/bin/gh` picks the account that has access to each repo, for `gh` and for `git push` / `git fetch`. A push that fails with **"Repository not found"** means the wrong account answered.

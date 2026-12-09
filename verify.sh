@@ -3,15 +3,17 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
+files() { git ls-files -z "$@" | while IFS= read -r -d '' f; do if [[ -e $f || -L $f ]]; then printf '%s\0' "$f"; fi; done; }
+
 echo "== shellcheck"
-git ls-files -z | xargs -0 grep -lE '^#!/(usr/bin/env |bin/)(ba)?sh' | xargs shellcheck -S warning
+files | xargs -0 grep -lE '^#!/(usr/bin/env |bin/)(ba)?sh' | xargs shellcheck -S warning
 
 echo "== ruff"
-{ git ls-files '*.py'; git ls-files -z | xargs -0 grep -lE '^#!/usr/bin/env python'; } | sort -u \
+{ files '*.py' | tr '\0' '\n'; files | xargs -0 grep -lE '^#!/usr/bin/env python'; } | sort -u \
   | xargs uvx ruff check --isolated -q --select E9,F
 
 echo "== json"
-git ls-files '*.json' ':!vscode/' | while read -r f; do jq empty "$f" 2>/dev/null || { echo "bad JSON: $f"; exit 1; }; done
+files '*.json' ':!vscode/' | while IFS= read -r -d '' f; do jq empty "$f" 2>/dev/null || { echo "bad JSON: $f"; exit 1; }; done
 
 echo "== pi extensions"
 if command -v pi >/dev/null; then out="$(node pi/tests/e2e.mjs 2>&1)" || { echo "$out"; exit 1; }; echo "$out" | tail -1; else echo "pi not installed, skipping"; fi
@@ -22,7 +24,7 @@ if command -v tmux >/dev/null; then python3 config/tp/test_tp.py; else echo "tmu
 echo "== sandbox install"
 sandbox="$(mktemp -d)"
 trap 'rm -rf "$sandbox"' EXIT
-git ls-files -co --exclude-standard -z | rsync -a --from0 --files-from=- . "$sandbox/repo"
+files -co --exclude-standard | rsync -a --from0 --files-from=- . "$sandbox/repo"
 mkdir -p "$sandbox/repo/.git/info"
 export HOME="$sandbox/home" DOTFILES_SANDBOX=1
 run() {
