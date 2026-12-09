@@ -1,5 +1,5 @@
 // Claude Code's /diff, small: the working tree's `git diff --stat` against HEAD, plus untracked files,
-// in a box. /hunk opens the full live diff.
+// in a box.
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { showBox } from "./lib/box.ts";
@@ -20,7 +20,7 @@ export default function (pi: ExtensionAPI) {
 				.join("\n");
 
 			if (ctx.mode !== "tui") return ctx.ui.notify(body, "info");
-			await showBox(ctx, "diff · working tree vs HEAD", new Text(body, 1, 1), "/hunk for the full diff");
+			await showBox(ctx, "diff · working tree vs HEAD", new Text(body, 1, 1), "hunk diff --watch for the full diff");
 		},
 	});
 }

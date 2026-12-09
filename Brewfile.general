@@ -18,7 +18,7 @@ brew "htop"
 brew "git"
 brew "gh"                 # also the git credential helper (see home/.gitconfig)
 brew "difftastic"         # git dft
-brew "hunk"               # review-first terminal diff viewer; skill: claude/skills/hunk
+brew "hunk"               # review-first terminal diff viewer
 
 # ── languages / runtimes ────────────────────────────────────────
 brew "node"

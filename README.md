@@ -88,14 +88,7 @@ Try the whole setup, take just the parts you need, or fork it and make it your o
   every link into a throwaway `$HOME` and runs `doctor` there, in a few
   seconds. CI runs it on macOS and Ubuntu.
 
-A few useful skills:
-
-| Skill | What it does |
-|---|---|
-| [`explainy`](claude/skills/explainy/SKILL.md) | explains a repo, folder or diff to a total beginner: big pictures, few words |
-| [`pi`](claude/skills/pi/SKILL.md) | lets Claude hand a job to pi in a `delegated-<name>` tmux session you can attach to |
-| [`hunk`](claude/skills/hunk/SKILL.md) | opens a live diff pane beside the agent |
-| [`gog`](claude/skills/gog/SKILL.md) | lets agents read your Gmail, Calendar and Drive |
+One useful skill: [`gog`](claude/skills/gog/SKILL.md) lets agents read your Gmail, Calendar and Drive.
 
 ## Take just one piece
 
