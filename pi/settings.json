@@ -14,5 +14,11 @@
   "skills": [
     "!**/synced/**"
   ],
-  "enableSkillCommands": false
+  "enableSkillCommands": false,
+  "packages": [
+    {
+      "source": "npm:@injaneity/pi-computer-use",
+      "extensions": []
+    }
+  ]
 }

@@ -60,10 +60,13 @@ export default function (pi: ExtensionAPI) {
 	};
 	// Claude-only MCP servers that pi should not load.
 	const skip = new Set(["dira"]);
+	const browserTools = Object.fromEntries(
+		["new_page", "navigate_page", "evaluate_script", "take_screenshot", "take_snapshot", "click"].map((t) => [t, "direct"]),
+	);
 	for (const [name, cfg] of Object.entries(servers)) {
 		if (skip.has(name)) continue;
 		try {
-			pi.registerMcpServer(name, cfg as any);
+			pi.registerMcpServer(name, name === "chrome-devtools" ? { ...(cfg as any), exposure: "deferred", toolExposure: browserTools } : (cfg as any));
 		} catch {}
 	}
 
